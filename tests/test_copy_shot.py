@@ -115,6 +115,90 @@ class ShotCopyTests(unittest.TestCase):
     def copy(self, **params):
         return self.store.action(ORIGINAL, "copy-shot", dict(self.request, **params))
 
+    def batch(self, ids, **params):
+        data = dict(self.request, shots=ids, **params)
+        del data["shot"]
+        return self.store.action(ORIGINAL, "copy-shot", data)
+
+    def test_batch_shared_dependencies_and_independent_render_branches(self):
+        # Two branches take different frames from the same shot. A third shot
+        # shares the material but is outside both dependency paths.
+        self.draft["shots"][1]["job"] = "d" * 32
+        self.draft["shots"].append(
+            {
+                "id": "other-branch",
+                "materialId": "m",
+                "job": "f" * 32,
+                "frameLink": {"source": "first", "pick": None, "asset": self.frame, "job": VIDEO},
+            }
+        )
+        self.job("f", shotId="other-branch")
+        roots = ["other-branch", "next", "other-branch"]
+        expected = {"shots": 3, "assets": 4, "videos": 3, "enhanced": 3}
+        before = files(self.store.root)
+        self.assertEqual(self.batch(roots, preview=True), expected)
+        self.assertEqual(files(self.store.root), before)
+        source = files(self.src.data)
+        result = self.batch(roots)
+        self.assertEqual(result["copied"], expected)
+        self.assertEqual(result["revision"], self.request["targetRevision"] + 1)
+        board = self.store.get(self.target)["board"]
+        old, parent, left, right = board["shots"]
+        self.assertEqual(old, self.old)
+        self.assertEqual(result["focus"], parent["id"])
+        self.assertEqual([s["index"] for s in board["shots"]], [8, 9, 10, 11])
+        self.assertEqual([left["frameLink"]["pick"], right["frameLink"]["pick"]], [4, None])
+        (material,) = board["materials"]
+        (up,) = board["upscalers"]
+        self.assertEqual(up["source"], parent["id"])
+        self.assertEqual(self.dest.records[up["job"]]["sourceJob"], parent["job"])
+        for child in (left, right):
+            self.assertEqual(child["frameLink"]["source"], parent["id"])
+            self.assertEqual(child["frameLink"]["job"], parent["job"])
+        for shot in (parent, left, right):
+            self.assertEqual(shot["materialId"], material["id"])
+            self.assertEqual(self.dest.records[shot["job"]]["shotId"], shot["id"])
+        self.assertEqual(len(self.dest.records), 5)
+        self.assertEqual(len(list(self.dest.assets.iterdir())), 4)
+        self.assertEqual(len(list(self.dest.jobs.glob("*/upscaled.mp4"))), 3)
+        self.assertEqual(files(self.src.data), source)
+        self.assertTrue(self.store.scheduler.pending.empty())
+
+    def test_batch_parent_and_child_plus_separate_shot_in_new_project(self):
+        # Even disconnected shots can share a material. Do not run a separate
+        # import per root, or the selected parent and its renders would repeat.
+        result = self.batch(["sibling", "next", "first"], target=None, name="批量副本")
+        board = self.store.get(result["id"])["board"]
+        self.assertEqual(len(board["shots"]), 3)
+        self.assertEqual(len(board["materials"]), 1)
+        self.assertEqual(len(board["upscalers"]), 2)
+        self.assertEqual(len({s["materialId"] for s in board["shots"]}), 1)
+        self.assertEqual(board["shots"][1]["frameLink"]["source"], board["shots"][0]["id"])
+        reopened = Projects(self.root, scheduler=Scheduler(start=False))
+        self.assertEqual(reopened.get(result["id"])["board"], board)
+        self.assertEqual(len(reopened.engines[result["id"]].records), 5)
+        self.assertTrue(reopened.scheduler.pending.empty())
+
+    def test_batch_invalid_member_cycle_or_missing_file_aborts_whole_copy(self):
+        before = files(self.store.root)
+        for ids in ([], None, "first", ["sibling", "missing"], ["first", None], ["next", []]):
+            with self.assertRaises(ValueError):
+                self.batch(ids)
+        self.draft["shots"][1]["frameLink"]["source"] = "next"
+        with self.assertRaises(ValueError):
+            self.batch(["first", "next"])
+        self.draft["shots"][1]["frameLink"]["source"] = "first"
+        self.assertEqual(files(self.store.root), before)
+        (self.src.jobs / ("e" * 32) / "video.mp4").unlink()
+        before = files(self.store.root)
+        for params in ({}, {"target": None, "name": "不会创建"}):
+            with self.assertRaises(ValueError):
+                self.batch(["first", "sibling"], **params)
+        self.assertEqual(files(self.store.root), before)
+        self.assertEqual(len(self.store.entries), 2)
+        self.assertFalse(self.dest.records)
+        self.assertTrue(self.store.scheduler.pending.empty())
+
     def test_graph_merge_media_reopen_and_independence(self):
         before = files(self.store.root)
         counts = {"shots": 2, "videos": 2, "enhanced": 3, "assets": 4}
@@ -205,8 +289,9 @@ class ShotCopyTests(unittest.TestCase):
     def test_rollback_after_file_publish(self):
         (self.dest.assets / (self.audio + ".wav")).write_bytes(b"audio")
         before = files(self.store.root)
-        with patch("projects.write_json", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            self.copy()
+        for shots in (["next"], ["first", "sibling", "next"]):
+            with patch("projects.write_json", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                self.batch(shots)
         self.assertEqual(files(self.store.root), before)
         self.assertFalse(self.dest.records)
         self.assertEqual(self.store.get(self.target)["revision"], 1)

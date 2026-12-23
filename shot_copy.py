@@ -1,4 +1,4 @@
-"""Copy a shot and its dependencies without scheduling any work."""
+"""Copy a group of shots and their dependencies without scheduling any work."""
 
 import hashlib
 import re
@@ -40,21 +40,28 @@ def with_materials(board):
     return board
 
 
-def select_nodes(board, shot_id):
-    # Follow frame inputs only. A shared material must not pull in every consumer.
+def select_nodes(board, shot_ids):
+    # Share the completed paths across roots. A path can join an earlier one,
+    # but looping back into itself means the frame graph is malformed.
+    require(isinstance(shot_ids, list) and shot_ids, "请至少选择一个镜头")
     shots = {s["id"]: s for s in board["shots"]}
     selected = set()
-    key = shot_id
-    while True:
-        require(isinstance(key, str) and key in shots, "找不到镜头或取帧来源，请检查连线")
-        require(key not in selected, "取帧连线存在循环")
-        selected.add(key)
-        link = shots[key].get("frameLink")
-        if not link:
-            break
-        require(isinstance(link, dict), "取帧连线无效")
-        key = link.get("source")
+    for key in shot_ids:
+        path = set()
+        while True:
+            require(isinstance(key, str) and key in shots, "找不到镜头或取帧来源，请检查连线")
+            if key in selected:
+                break
+            require(key not in path, "取帧连线存在循环")
+            path.add(key)
+            link = shots[key].get("frameLink")
+            if not link:
+                break
+            require(isinstance(link, dict), "取帧连线无效")
+            key = link.get("source")
+        selected.update(path)
 
+    # Keep source order. A shared material must not pull in unselected consumers.
     picked = [s for s in board["shots"] if s["id"] in selected]
     material_ids = {s["materialId"] for s in picked if s.get("materialId")}
     materials = [m for m in board.get("materials", []) if m["id"] in material_ids]
@@ -146,15 +153,17 @@ def check_asset(path):
 
 
 class ShotCopy:
-    def __init__(self, source, board, shot_id):
+    def __init__(self, source, board, shot_ids):
         self.source = source
-        self.nodes = select_nodes(with_materials(board), shot_id)
+        self.nodes = select_nodes(with_materials(board), shot_ids)
         jobs = select_jobs(self.nodes, source.records)
         self.assets = set(media_files(self.nodes, jobs.values()))
         self.job_ids = {key: uuid.uuid4().hex for key in jobs}
         ids = {n["id"]: str(uuid.uuid4()) for group in self.nodes.values() for n in group}
         require(len(ids) == sum(map(len, self.nodes.values())), "画布节点编号重复")
-        self.focus = ids[shot_id]
+        # Imported shots are contiguous. Batch navigation fits the whole group,
+        # while single-shot navigation centers on the requested shot.
+        self.focus = ids[shot_ids[0] if len(set(shot_ids)) == 1 else self.nodes["shots"][0]["id"]]
         for group in self.nodes.values():
             for node in group:
                 node["id"] = ids[node["id"]]

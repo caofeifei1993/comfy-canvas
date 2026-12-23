@@ -2018,3 +2018,89 @@ dialog:has(#project-list) {
   .project-row { gap: 2px; padding: 7px 4px; }
   .project-tag { padding: 2px 4px; }
 }
+
+/* Batch selection lives outside the transformed canvas. */
+#view.boxing,
+#view.boxing .node,
+#view.selecting,
+#view.selecting * {
+  cursor: crosshair;
+}
+#view.boxing .node *,
+#view.boxing .hit {
+  pointer-events: none !important;
+}
+#selection-box {
+  position: fixed;
+  pointer-events: none;
+  background: #bef47716;
+  border: 1px solid var(--lime);
+  border-radius: 3px;
+  z-index: 1;
+}
+.node.batch-selected {
+  border-color: var(--lime);
+  outline: 3px solid var(--lime);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 9px #bef4771c;
+}
+.gen.batch-selected::after {
+  content: '✓';
+  position: absolute;
+  top: -14px;
+  right: -14px;
+  border-radius: 50%;
+  background: var(--lime);
+  color: var(--ink);
+  border: 3px solid #141618;
+  width: 28px;
+  line-height: 28px;
+  text-align: center;
+  font-size: 19px;
+  font-weight: bold;
+  pointer-events: none;
+}
+#selection-bar {
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 7px 6px 16px;
+  gap: 12px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: #f4f6f2;
+}
+#selection-bar:not([hidden]) + .hint {
+  display: none;
+}
+#copy-selection {
+  font-size: 13px;
+  padding: 0 14px;
+  height: 36px;
+  width: auto;
+  border-radius: 8px;
+}
+#clear-selection {
+  color: #b8bcc6;
+  width: 28px;
+  height: 32px;
+}
+@media (max-width: 810px) {
+  #selection-bar {
+    top: calc(var(--top) + 10px);
+    bottom: auto;
+    gap: 7px;
+    padding-left: 11px;
+  }
+  #copy-selection {
+    padding: 0 10px;
+  }
+}
+@media (max-width: 355px) {
+  .rail button {
+    width: 26px;
+  }
+  #copy-selection .icon {
+    display: none;
+  }
+}

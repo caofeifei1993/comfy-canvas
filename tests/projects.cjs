@@ -162,13 +162,14 @@ const legacy = {
     async function copyShot(n) {
       await $('#fit').click();
       await $('.gen [data-do=menu]').nth(n).click();
-      await page.getByText('复制到其他项目', { exact: true }).click();
+      await $('#modal').getByText('复制到其他项目', { exact: true }).click();
       await $('#copy-target').waitFor();
       assert.equal(await $('#copy-target option[value="' + id() + '"]').count(), 0);
     }
     await page.setViewportSize({ width: 1460, height: 930 });
     await $('textarea').nth(1).fill('复制前的最新提示词');
     await copyShot(1);
+    assert.match(await $('#project-form .detail').textContent(), /包含取帧所需的 1 个上游镜头/);
     assert.deepEqual(await $('.copy-stats strong').allTextContents(), ['2', '1', '1', '1']);
     assert.equal(await $('#copy-target').inputValue(), next);
     const before = await get('/api/projects/' + original);
@@ -220,6 +221,126 @@ const legacy = {
     assert.equal(dest.jobs, 2);
     assert.equal((await get('/api/projects/' + dest.id)).board.upscalers.length, 1);
     assert.deepEqual(await get('/api/projects/' + original), before);
+    const dragBox = async (x, y, endX, endY, cancel = false) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(endX, endY, { steps: 6 });
+      assert.ok(await $('#selection-box').isVisible());
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+      assert.ok(await $('#selection-box').isHidden());
+    };
+    const gen = (i) => $('.gen').nth(i);
+    const count = async (n) => {
+      assert.equal(await $('.gen.batch-selected').count(), n);
+      if (n) assert.equal(await $('#selection-count').textContent(), '已选 ' + n + ' 个镜头');
+    };
+    await $('#fit').click();
+    await $('#marquee').click();
+    assert.ok(
+      (await $('.zoom').boundingBox()).x + (await $('.zoom').boundingBox()).width <=
+        (await $('.rail').boundingBox()).x,
+    );
+    const mobileShot = await gen(1).boundingBox();
+    const last = await gen(2).boundingBox();
+    await dragBox(mobileShot.x + 4, mobileShot.y + 5, last.x + last.width - 4, last.y + last.height / 2);
+    await count(2);
+    assert.ok(await $('#selection-bar').evaluate((el) => el.getBoundingClientRect().right < innerWidth));
+    if (process.env.QA_DIR) await page.screenshot({ path: process.env.QA_DIR + '/batch-mobile.png' });
+    await $('#clear-selection').click();
+    await count(0);
+    await page.setViewportSize({ width: 1460, height: 930 });
+    await $('#fit').click();
+    await $('#minus').click();
+    // Plain canvas drag still pans before entering the marquee tool.
+    const left = (await gen(1).boundingBox()).x;
+    await page.mouse.move(125, 175);
+    await page.mouse.down();
+    await page.mouse.move(153, 185, { steps: 3 });
+    await page.mouse.up();
+    assert.equal(Math.round((await gen(1).boundingBox()).x - left), 28);
+    const a = await gen(1).boundingBox();
+    const b = await gen(2).boundingBox();
+    const result = await $('.result').boundingBox();
+    const transform = () => $('#world').evaluate((el) => el.style.transform);
+    const initial = await transform();
+    await page.keyboard.down('Shift');
+    await dragBox(a.x - 12, a.y - 10, result.x + result.width / 2, a.y + a.height / 2);
+    await count(1);
+    assert.equal(await $('.result.batch-selected').count(), 1);
+    await dragBox(b.x - 12, b.y - 8, b.x + b.width / 2, b.y + 36);
+    await page.keyboard.up('Shift');
+    await count(2);
+    assert.equal(await transform(), initial);
+    await page.keyboard.press('Escape');
+    assert.ok(await $('#selection-bar').isHidden());
+    await page.keyboard.press('b');
+    assert.equal(await $('#marquee').getAttribute('aria-pressed'), 'true');
+    // Reverse drag from inside a node. The frame/output must not count twice.
+    await dragBox(b.x + b.width - 5, b.y + b.height - 6, a.x - 12, a.y - 12);
+    await count(2);
+    await page.mouse.click(result.x + result.width / 2, result.y + 20);
+    await count(1);
+    await page.mouse.click(a.x + 22, a.y + 20);
+    await count(2);
+    const other = await gen(0).boundingBox();
+    await dragBox(other.x, other.y, other.x + 75, other.y + 58, true);
+    await count(2);
+    assert.equal(await gen(0).evaluate((el) => el.classList.contains('batch-selected')), false);
+    assert.equal(await transform(), initial);
+    await $('#saved').filter({ hasText: '已保存至本地' }).waitFor();
+    const batchSource = await get('/api/projects/' + next);
+    if (process.env.QA_DIR) await page.screenshot({ path: process.env.QA_DIR + '/batch.png' });
+    await page.keyboard.press('Control+Enter');
+    await count(2);
+    await $('#copy-selection').click();
+    await $('#copy-target').waitFor();
+    assert.equal(await $('#modal h2').textContent(), '将 2 个镜头复制到其他项目');
+    assert.deepEqual(await $('.copy-stats strong').allTextContents(), ['2', '1', '1', '1']);
+    assert.ok(!(await $('#project-form .detail').textContent()).includes('上游镜头'));
+    await $('#copy-target').selectOption(dest.id);
+    if (process.env.QA_DIR) await $('#modal').screenshot({ path: process.env.QA_DIR + '/batch-confirm.png' });
+    await $('#project-form [type=button]').click();
+    await count(2);
+    await $('#copy-selection').click();
+    await $('#copy-target').selectOption(dest.id);
+    assert.equal(await $('#project-form .primary').textContent(), '批量复制');
+    await confirm();
+    await page.getByText('打开并定位').waitFor();
+    assert.deepEqual(await get('/api/projects/' + next), batchSource);
+    const added = (await get('/api/projects/' + dest.id)).board;
+    assert.equal(added.shots.length, 3);
+    assert.equal(added.materials.length, 2);
+    assert.equal(added.shots[1].materialId, added.shots[2].materialId);
+    assert.equal(added.shots[2].frameLink.source, added.shots[1].id);
+    assert.equal(added.shots[2].frameLink.job, added.shots[1].job);
+    assert.equal(added.upscalers[1].source, added.shots[1].id);
+    const merged = (await get('/api/projects')).projects.find((p) => p.id === dest.id);
+    assert.equal(merged.assets, 1);
+    assert.equal(merged.jobs, 4);
+    assert.equal(merged.revision, dest.revision + 1);
+    await page.getByText('打开并定位').click();
+    await loaded(dest.name);
+    await $('.upscale video').nth(1).waitFor();
+    await $('.gen.selected').waitFor();
+    assert.equal(await $('.frame-edge').count(), 1);
+    assert.equal(await $('.upscale-edge').count(), 2);
+    assert.equal(
+      await $('.result video').nth(1).getAttribute('src'),
+      '/p/' + dest.id + '/video/' + added.shots[1].job + '.mp4',
+    );
+    assert.equal(
+      await $('.upscale video').nth(1).getAttribute('src'),
+      '/p/' + dest.id + '/enhanced/' + added.upscalers[1].job + '.mp4',
+    );
+    for (const el of [gen(1), gen(2), $('.upscale').nth(1)]) {
+      const r = await el.boundingBox();
+      assert.ok(r.y >= 68 && r.y + r.height < 930 && r.x > 0 && r.x + r.width < 1460);
+    }
+    assert.ok(await $('#selection-bar').isHidden());
+    console.log(
+      'PASS marquee, Shift add, additive tap, cancel, mobile, single batch, shared files, intact source, fit group',
+    );
     assert.deepEqual(errors, []);
     console.log(
       'PASS cross-project shot copy, upstream frame, independent video & upscale, new project, stay & focus',

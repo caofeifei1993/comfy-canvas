@@ -1,4 +1,5 @@
 import { openWorkspace, bindProjects } from './projects.js';
+import { shotSelection } from './selection.js';
 import { frameLinks } from './frames.js';
 import { createUpscaleCard, paintUpscaleCard } from './upscale.js';
 import {
@@ -78,6 +79,7 @@ let tx = 0,
   selected,
   space = false,
   hand = false,
+  boxing = false,
   drag,
   upload,
   polling;
@@ -88,6 +90,7 @@ const panels = new Map(),
   submittingUpscale = new Set(),
   sending = new Set(),
   pendingImages = new Set();
+const selection = workspace && shotSelection(board, panels, workspace);
 const materialOf = (s) => board.materials.find((m) => m.id === s?.materialId);
 const linked = (m) => board.shots.filter((s) => s.materialId === m.id);
 const busy = (s) => pendingImages.has(s?.materialId);
@@ -310,6 +313,7 @@ function connect() {
 }
 
 function select(s, el) {
+  selection?.clear();
   selected = s;
   document.querySelector('.node.selected')?.classList.remove('selected');
   if (el) {
@@ -474,7 +478,7 @@ function mountUpscaler(u) {
 }
 function addUpscaler(source = null, at = null) {
   if (source && jobs[source.job]?.state !== 'done') return message('请先完成视频生成');
-  mode(false);
+  clearSelection();
   const near =
     source ||
     (panels.get(selected?.id)?.result ? selected : board.shots.find((s) => panels.get(s.id)?.result));
@@ -596,6 +600,7 @@ function upscaleAction(u, action) {
 function node(s, key, html) {
   const article = document.createElement('article');
   article.className = 'node ' + key;
+  if (selection?.has(s.id)) article.classList.add('batch-selected');
   article.dataset.shot = s.id;
   article.dataset.key = key;
   article.innerHTML = html;
@@ -1174,7 +1179,7 @@ function shotMenu(s) {
       '复制一份独立素材和当前参数',
     ],
     ...(workspace
-      ? [['FolderOpen', '复制到其他项目', () => workspace.copyShot(s), '带上素材、连线、原片与超分结果']]
+      ? [['FolderOpen', '复制到其他项目', () => workspace.copyShots([s]), '带上素材、连线、原片与超分结果']]
       : []),
     ['Focus', '定位到此镜头', () => fit([s])],
     ['Image', '素材连接', () => sourceMenu(s)],
@@ -1453,14 +1458,25 @@ $('#rename').onclick = () =>
     board.title,
   );
 
-function mode(useHand) {
+function mode(useHand, useBox = boxing) {
   hand = useHand;
+  boxing = !!selection && useBox;
   view.classList.toggle('panning', hand || space);
-  $('#select').classList.toggle('active', !hand);
+  view.classList.toggle('boxing', boxing && !space);
+  $('#select').classList.toggle('active', !hand && !boxing);
   $('#hand').classList.toggle('active', hand);
+  $('#marquee').classList.toggle('active', boxing);
+  $('#marquee').setAttribute('aria-pressed', String(boxing));
+  selection?.enable(boxing);
 }
-$('#select').onclick = () => mode(false);
-$('#hand').onclick = () => mode(true);
+function clearSelection() {
+  mode(false, false);
+  selection?.clear();
+}
+$('#select').onclick = clearSelection;
+$('#hand').onclick = () => mode(true, false);
+$('#marquee').onclick = () => mode(false, !boxing);
+$('#clear-selection').onclick = clearSelection;
 $('#insert').onclick = () => {
   const m = uploadTarget(current());
   if (m) pick(m);
@@ -1472,7 +1488,7 @@ $('#scale').onclick = () => zoomAt(1);
 $('#fit').onclick = () => fit();
 $('#arrange').onclick = arrange;
 $('#new').onclick = $('#add').onclick = () => {
-  mode(false);
+  clearSelection();
   add();
   if (board.shots.length === 2 && !compact()) fit();
 };
@@ -1491,7 +1507,7 @@ view.addEventListener(
   { passive: false },
 );
 view.addEventListener('dblclick', (e) => {
-  if (e.target.closest('.node,.edge') || hand || space || drag) return;
+  if (e.target.closest('.node,.edge') || hand || space || boxing || e.shiftKey || drag) return;
   const { x, y } = point(e.clientX, e.clientY);
   add({}, { x, y }, false);
   save();
@@ -1582,6 +1598,16 @@ view.addEventListener('pointerdown', (e) => {
     u = el && upscaleFrom(el);
   const item = u || m || shotFrom(e.target);
   const pan = hand || space || e.button === 1;
+  const shiftSelect = e.shiftKey && !e.target.closest('button,textarea,select,video,audio,input,a,label,.edge');
+  if (selection && !pan && (boxing || (shiftSelect && (!el || (!m && !u))))) {
+    e.preventDefault();
+    document.activeElement?.blur();
+    document.querySelector('.node.selected')?.classList.remove('selected');
+    drag = { id: e.pointerId, selection: selection.begin(e, shotFrom(e.target)) };
+    view.setPointerCapture(e.pointerId);
+    view.classList.add('selecting');
+    return;
+  }
   const socket = e.target.closest('[data-socket]')?.dataset.socket;
   const wire = !pan && !!socket;
   if (!pan && el) {
@@ -1617,6 +1643,7 @@ view.addEventListener('pointerdown', (e) => {
 });
 view.addEventListener('pointermove', (e) => {
   if (drag?.id !== e.pointerId) return;
+  if (drag.selection) return drag.selection.move(e);
   const dx = e.clientX - drag.x,
     dy = e.clientY - drag.y;
   if (drag.wire) {
@@ -1639,7 +1666,8 @@ function endDrag(e) {
   const finish = prev.wire && e?.type === 'pointerup';
   const { card, blank } = finish ? wireTarget(e) : {};
   drag = null;
-  view.classList.remove('moving', 'wiring');
+  view.classList.remove('moving', 'wiring', 'selecting');
+  if (prev.selection) return prev.selection.end(e);
   if (!prev.wire) return save();
   prev.target?.classList.remove('wire-target');
   $('#live-wire').removeAttribute('d');
@@ -1674,6 +1702,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
+    if (boxing || selection?.size) return message('请先退出框选，再选择要生成的镜头');
     const item = current();
     if (upscalers.has(item.id)) return message('请在超分节点中点击「开始超分」');
     if (materials.has(item.id)) {
@@ -1693,13 +1722,16 @@ window.addEventListener('keydown', (e) => {
   switch (e.key.toLowerCase()) {
     case 'escape':
       closeDrawer();
-      mode(false);
+      clearSelection();
       break;
     case 'v':
-      mode(false);
+      clearSelection();
+      break;
+    case 'b':
+      if (selection) mode(false, !boxing);
       break;
     case 'h':
-      mode(true);
+      mode(true, false);
       break;
     case 'n':
       $('#new').click();
@@ -1724,6 +1756,7 @@ window.addEventListener('resize', () => {
   } else fit();
 });
 if (workspace) {
+  $('#marquee').hidden = $('#selection-hint').hidden = false;
   board.title = workspace.project.name;
   bindProjects(workspace, board, () => pendingImages.size || sending.size || submittingUpscale.size);
 }
@@ -1747,9 +1780,11 @@ if (board.shots.length) {
 }
 initializing = false;
 poll().then(() => {
-  const focus = board.shots.find((s) => s.id === workspace?.focus);
-  if (!focus) return;
-  select(focus, panels.get(focus.id).gen);
-  fit([focus, ...upTargets(focus)]);
+  const start = board.shots.findIndex((s) => s.id === workspace?.focus);
+  if (start < 0) return;
+  const group = board.shots.slice(start, start + workspace.focusCount);
+  select(group[0], panels.get(group[0].id).gen);
+  const ids = new Set(group.map((s) => s.id));
+  fit([...group, ...board.upscalers.filter((u) => ids.has(u.source))]);
 });
 setInterval(poll, 2500);

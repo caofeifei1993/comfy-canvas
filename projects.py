@@ -232,7 +232,9 @@ class Projects:
         # Called under the project lock after verifying the source revision.
         key = source["id"]
         self.idle(key)
-        plan = ShotCopy(self.engines[key], check_board(source["board"]), data.get("shot"))
+        # Accept the single-shot payload from tabs opened before the batch upgrade.
+        shot_ids = data.get("shots", [data.get("shot")])
+        plan = ShotCopy(self.engines[key], check_board(source["board"]), shot_ids)
         counts = plan.counts()
         if data.get("preview") is True:
             return counts

@@ -36,6 +36,9 @@
       <button id="select" title="选择工具  V" aria-label="选择工具" class="active">
         <i data-icon="MousePointer2"></i>
       </button>
+      <button id="marquee" title="框选镜头  B · 按住 Shift 拖动可加选" aria-label="框选镜头" aria-pressed="false" hidden>
+        <i data-icon="Marquee"></i>
+      </button>
       <button id="hand" title="抓手工具  H" aria-label="抓手工具"><i data-icon="Hand"></i></button>
       <i class="bar"></i>
       <button id="add" title="新建镜头  N" aria-label="新建镜头"><i data-icon="Plus"></i></button>
@@ -53,7 +56,13 @@
       <i class="bar"></i>
       <button id="fit" title="适应窗口  F" aria-label="适应窗口"><i data-icon="Scan"></i></button>
     </div>
-    <div class="hint">拖动端口连线 <b>·</b> <kbd>空格</kbd> + 拖动平移 <b>·</b> <kbd>F</kbd> 适应窗口</div>
+    <div id="selection-box" aria-hidden="true" hidden></div>
+    <div id="selection-bar" class="surface" role="group" aria-label="框选操作" hidden>
+      <span id="selection-count" aria-live="polite"></span>
+      <button id="copy-selection" class="primary"><i data-icon="Copy"></i>复制到其他项目</button>
+      <button id="clear-selection" aria-label="取消框选" title="取消框选  Esc"><i data-icon="X"></i></button>
+    </div>
+    <div class="hint"><span id="selection-hint" hidden><kbd>Shift</kbd> + 拖动框选 <b>·</b></span>拖动端口连线 <b>·</b> <kbd>空格</kbd> + 拖动平移 <b>·</b> <kbd>F</kbd> 适应窗口</div>
     <div id="wire-tip" hidden></div>
     <button class="surface" id="new"><i data-icon="Plus"></i>新建镜头</button>
     <div id="toast" role="status" hidden></div>
