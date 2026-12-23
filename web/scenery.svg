@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#161b25"/><stop offset=".5" stop-color="#203044"/><stop offset=".82" stop-color="#527795"/><stop offset="1" stop-color="#314261"/>
+    </linearGradient>
+    <radialGradient id="halo"><stop stop-color="#8ecaf8" stop-opacity=".38"/><stop offset="1" stop-color="#9bd5ff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="water" x2="0" y2="1"><stop stop-color="#48617a"/><stop offset="1" stop-color="#1d2939"/></linearGradient>
+    <linearGradient id="low" x2="0" y2="1"><stop stop-color="#1b283e"/><stop offset="1" stop-color="#0e1521"/></linearGradient>
+    <linearGradient id="frost" x2="0" y2="1"><stop stop-color="#90acc7"/><stop offset=".68" stop-color="#435978"/><stop offset="1" stop-color="#364961"/></linearGradient>
+    <pattern id="stars" width="243" height="147" patternUnits="userSpaceOnUse" fill="#b0cfe9">
+      <circle cx="13" cy="22" r="1.2"/><circle cx="210" cy="59" r=".9"/><circle cx="190" cy="28" r="1.5"/><circle cx="97" cy="10" r=".9"/><circle cx="146" cy="79" r="1.1"/><circle cx="58" cy="124" r="1.4"/><circle cx="175" cy="132" r=".8"/><circle cx="76" cy="46" r="1.7"/><circle cx="17" cy="76" r=".95"/><circle cx="26" cy="68" r=".6"/><circle cx="114" cy="99" r="1"/>
+    </pattern>
+    <filter id="grain"><feTurbulence baseFrequency=".68" numOctaves="3" stitchTiles="stitch"/></filter>
+    <path id="pine" d="M0 0l-4 15 2-1-5 11 4-2-6 13 5-2-7 13 5-2-6 12h24L6 45l5 2-7-13 5 2-6-13 4 2-5-11 2 1z"/>
+    <g id="wood"><use href="#pine" x="2" y="8"/><use href="#pine" x="16" y="17"/><use href="#pine" x="27" y="3"/><use href="#pine" x="40" y="22"/><use href="#pine" x="51" y="10"/><use href="#pine" x="60" y="20"/><use href="#pine" x="73" y="29"/><use href="#pine" x="86" y="25"/></g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h640v360H0z"/>
+  <path fill="url(#stars)" opacity=".6" d="M0 0h640v214H0z"/>
+  <circle cx="511" cy="86" r="114" fill="url(#halo)"/><circle cx="511" cy="86" r="24" fill="#d4e8f8" opacity=".91"/>
+  <path fill="#c9e7ff" opacity=".85" d="m110 50 2.5 8 7 2-7 2-2.5 8-2-8-7-2 7-2zm341 84 2 6 5 1-5 2-2 6-1-6-6-2 6-1z"/>
+  <path d="M-4 168 17 155 35 165 69 136 82 141 113 111 132 136 146 139 166 165 184 169 206 189 231 203 248 200 280 222 315 221 342 236 364 228 399 231 440 201 456 202 472 183 494 176 520 145 531 149 553 125 563 135 576 129 592 145 608 151 640 132V304H0Z" fill="url(#frost)" opacity=".69"/>
+  <path d="m66 168 47-57-6 35-7 5-2 11-16 22 8-32zm54-43 24 33-10-7-2 8zm356 74 44-54-9 21-9 7-3 12-18 28zm44-37 33-37-12 31-12 7-8 19 5-21z" fill="#aac5de" opacity=".36"/>
+  <path fill="#293d54" d="M0 133 29 162 48 158 67 177 90 174 119 191 130 208 149 199 168 210 197 231 217 228 237 246 264 250 302 273 375 263 410 242 425 245 458 214 480 221 493 201 522 188 542 189 569 160 581 164 612 123 641 106V317H0z"/>
+  <path fill="#203046" d="m0 181 49 17 20 25 13-2 25 7 23 13 36-1 51 24 43 1 29 17 111 6 47-9 50-40 33-2 41-45 38-11 31-38v184H0z"/>
+  <path fill="url(#water)" d="M0 280h640v80H0z"/>
+  <path stroke="#adcae6" opacity=".32" stroke-width="2" d="M192 286h62m35-2h35m58 3h61m-121 5h31m24 4h84m-261 5h74m26 4h66m32 7h65m-145 7h29m-63 0h21m21 13h93m-156 9h110"/>
+  <g fill="#172339"><use href="#wood" transform="translate(8 208)"/><use href="#wood" transform="translate(98 248)scale(.61)"/><use href="#wood" transform="translate(147 262)scale(.42)"/><use href="#wood" transform="translate(610 195)scale(-1.2 1.2)"/><use href="#wood" transform="translate(507 247)scale(-.6 .6)"/></g>
+  <path fill="url(#low)" d="M0 214 76 263 120 274 202 288 228 298 70 303 215 327 282 360H0zM640 159 564 262 480 281 414 299 453 305 523 307 434 336 389 360H640z"/>
+  <g fill="#101926"><use href="#wood" transform="translate(4 218)scale(1.65 1.65)"/><use href="#wood" transform="translate(133 288)scale(.82 .82)"/><use href="#wood" transform="translate(644 182)scale(-2 2)"/><use href="#wood" transform="translate(565 268)scale(-1.3 1.3)"/></g>
+  <path fill="#101926" d="M0 276 95 308 193 332 282 360H0zm640-29-76 59-122 34-49 20h247z"/>
+  <path filter="url(#grain)" opacity=".085" d="M0 0h640v360H0z"/>
+</svg>

@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Loopback-only HTTP interface. Assets and job paths are never supplied by the browser."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import mimetypes
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.request import build_opener, ProxyHandler, Request
+
+import media
+from engine import Engine, ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
+
+WEB = ROOT / "web"
+DATA = ROOT / "data"
+STATIC = {"/" + p.name: p for p in WEB.iterdir() if p.is_file()}
+STATIC["/"] = WEB / "index.html"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def guard(self):
+        host = self.headers.get("Host")
+        port = self.server.server_port
+        require(host in (f"127.0.0.1:{port}", f"localhost:{port}"), "仅允许本机访问")
+        require(self.headers.get("Origin", "http://" + host) == "http://" + host,
+                "不允许跨域访问")
+        require(self.headers.get("Sec-Fetch-Site") != "cross-site" or self.path == "/",
+                "请从本机画布操作")
+        if self.command == "POST":
+            require(self.headers.get("X-Canvas") == "1", "请从画布发起请求")
+        return urlsplit(self.path).path
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
+                         "base-uri 'none'; object-src 'none'; form-action 'none'")
+        super().end_headers()
+
+    def reply(self, data, code=200):
+        raw = json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(raw)
+
+    def file(self, path):
+        size = path.stat().st_size
+        start, end = 0, size-1
+        requested = self.headers.get("Range")
+        if requested:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+            if not match or not any(match.groups()):
+                return self.reply({"error": "无效范围"}, 416)
+            a, b = match.groups()
+            if a:
+                start, end = int(a), min(end, int(b)) if b else end
+            else:
+                start = max(0, size-int(b))
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+        self.send_response(206 if requested else 200)
+        if requested:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end-start+1))
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with path.open("rb") as f:
+            f.seek(start)
+            while start <= end:
+                data = f.read(min(end-start+1, 256*1024))
+                if not data:
+                    break
+                self.wfile.write(data)
+                start += len(data)
+
+    def output_path(self, job_id):
+        engine = self.server.engine
+        require(engine.records.get(job_id, {}).get("state") == "done", "请先完成上一幕的视频生成")
+        path = engine.jobs / job_id / "video.mp4"
+        require(path.is_file(), "找不到上一幕的成片")
+        return path
+
+    def handle_api(self):
+        path = self.guard()
+        engine = self.server.engine
+        if self.command in ("GET", "HEAD"):
+            if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})/([0-9]{{1,3}})[.]png", path):
+                frame = media.decode_frame(self.output_path(match[1]), int(match[2]))
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(frame)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(frame)
+                return
+            if path in STATIC:
+                return self.file(STATIC[path])
+            if path == "/api/status":
+                return self.reply(engine.snapshot())
+            if match := re.fullmatch(f"/assets/({ASSET_PATTERN})[.](png|mp4|wav)", path):
+                return self.file(engine.assets / (match[1]+"."+match[2]))
+            if match := re.fullmatch(f"/enhanced/({JOB_PATTERN})[.]mp4", path):
+                job = engine.records.get(match[1], {})
+                if job.get("state") == "done" and job.get("upscaleReady"):
+                    return self.file(engine.jobs / match[1] / "upscaled.mp4")
+            if match := re.fullmatch(f"/video/({JOB_PATTERN})[.]mp4", path):
+                if engine.records.get(match[1], {}).get("state") == "done":
+                    return self.file(engine.jobs / match[1] / "video.mp4")
+        else:
+            n = int(self.headers.get("Content-Length", "0"))
+            if path in ("/api/assets/video", "/api/assets/audio"):
+                return self.reply(media.receive(self.rfile, n, path.rsplit("/", 1)[1], engine.assets))
+            require(0 <= n <= (25*1024**2 if path == "/api/assets" else 65536), "文件过大，单图上限 25 MB")
+            if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})", path):
+                source = self.output_path(match[1])
+                data = json.loads(self.rfile.read(n))
+                require(isinstance(data, dict) and "frame" in data, "请指定取帧方式")
+                pick = data["frame"]
+                require(pick is None or type(pick) is int and 0 <= pick < 1000, "帧号无效")
+                count = media.frame_count(source)
+                index = count - 1 if pick is None else min(pick, count - 1)
+                image = normalize_image(media.decode_frame(source, index), engine.assets, preserve=True)
+                return self.reply(dict(id=image["id"], index=index, count=count))
+            if path == "/api/stop":
+                engine.stop_when_idle()
+                self.reply({"stopped": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+            if path == "/api/assets":
+                return self.reply(normalize_image(self.rfile.read(n), engine.assets, preserve=True))
+            if match := re.fullmatch(f"/api/upscale/({JOB_PATTERN})", path):
+                return self.reply(engine.enhance_existing(match[1], json.loads(self.rfile.read(n))), 202)
+            if path == "/api/jobs":
+                return self.reply(engine.add(json.loads(self.rfile.read(n))), 202)
+            if match := re.fullmatch(f"/api/jobs/({JOB_PATTERN})/(cancel|reveal)", path):
+                if match[2] == "cancel":
+                    return self.reply(engine.cancel(match[1]))
+                require(match[1] in engine.records, "任务不存在")
+                folder = engine.jobs / match[1]
+                subprocess.run(["/usr/bin/open", str(folder)], check=True)
+                return self.reply({"ok": True})
+        self.reply({"error": "未找到"}, 404)
+
+    def dispatch(self):
+        try:
+            self.handle_api()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except FileNotFoundError:
+            self.reply({"error": "未找到本地文件"}, 404)
+        except ValueError as exc:
+            self.reply({"error": str(exc)}, 400)
+        except Exception:
+            traceback.print_exc()
+            self.reply({"error": "服务异常，请查看 data/server.log"}, 500)
+
+    do_GET = do_HEAD = do_POST = dispatch
+
+    def log_message(self, fmt, *args):
+        if len(args) >= 2 and str(args[1])[0] in "45":
+            super().log_message(fmt, *args)
+
+
+def serve(port):
+    DATA.mkdir(exist_ok=True)
+    with (DATA / "service.lock").open("a") as lock, ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        # A second process must never mark the first worker's renders as interrupted.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        server.engine = Engine(DATA)
+        print(f"画布已启动 http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("正在退出")
+            for job in server.engine.snapshot()["jobs"]:
+                if job["state"] in ACTIVE:
+                    server.engine.cancel(job["id"])
+            while any(j["state"] in ACTIVE for j in server.engine.snapshot()["jobs"]):
+                time.sleep(0.2)
+
+
+def launch(port, stop=False, *, open_browser=True):
+    url = f"http://127.0.0.1:{port}/"
+    opener = build_opener(ProxyHandler({}))
+    def online():
+        try:
+            with opener.open(url+"api/status", timeout=2) as res:
+                return json.load(res).get("app") == "framecanvas-h3"
+        except (OSError, ValueError):
+            return False
+    if stop:
+        if not online():
+            print("画布未运行")
+            return
+        request = Request(url+"api/stop", data=b"", headers={"X-Canvas":"1"})
+        try:
+            with opener.open(request, timeout=5) as res:
+                if json.load(res).get("stopped"):
+                    print("画布已关闭。重新打开请双击「启动画布.command」。")
+        except HTTPError as exc:
+            raise SystemExit(json.load(exc)["error"])
+        return
+    if not online():
+        DATA.mkdir(exist_ok=True)
+        with (DATA / "server.log").open("ab") as log:
+            proc = subprocess.Popen([sys.executable, "-B", __file__, "--port", str(port)], cwd=ROOT,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(100):
+            if online():
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        if not online():
+            raise SystemExit(f"画布启动失败，请检查端口 {port} 以及 {DATA / 'server.log'}")
+    if open_browser:
+        subprocess.run(["/usr/bin/open", url], check=True)
+    print(f"画布已在后台运行，可以关闭终端。\n{url}\n如需退出画布，请双击「停止画布.command」。")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8796)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--open", action="store_true")
+    mode.add_argument("--background", action="store_true", help="在后台启动画布，不打开浏览器")
+    mode.add_argument("--stop", action="store_true")
+    args = parser.parse_args()
+    if args.open or args.background or args.stop:
+        launch(args.port, args.stop, open_browser=args.open)
+    else:
+        serve(args.port)

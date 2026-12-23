@@ -1,0 +1,1719 @@
+import { frameLinks } from './frames.js';
+import { createUpscaleCard, paintUpscaleCard } from './upscale.js';
+import {
+  isRef,
+  upgradeBoard,
+  makeMaterial,
+  jobInput,
+  combinedMedia,
+  selectors,
+  referencePanel,
+  updateGenerator,
+  accepted,
+  uploadMedia,
+  mediaTypes,
+  setMode,
+  referenceExamples,
+} from './ref.js';
+import {
+  icon,
+  esc,
+  $,
+  ask,
+  message,
+  api,
+  openHelp,
+  openSettings,
+  openUpscale,
+  resolution,
+  examples,
+  openStatus,
+  label,
+  jobControls,
+  progress,
+  video,
+  historyRow,
+  methodName,
+  choose,
+} from './ui.js';
+
+const view = $('#view'),
+  nodes = $('#nodes'),
+  world = $('#world'),
+  drawer = $('#drawer');
+const KEY = 'frame-h3-canvas-v2';
+const LEGACY_KEY = 'frame-h3-canvas-v1';
+const active = (job) => ['running', 'queued', 'stopping'].includes(job?.state);
+const image = (key) => '/assets/' + key + '.png';
+const values = () => Object.values(jobs);
+const compact = () => view.clientWidth < 690;
+const bounds = () => view.getBoundingClientRect();
+let jobs = {},
+  status = { error: '正在连接本机服务', jobs: [] };
+let board = upgradeBoard({ title: '未命名画布', shots: [], serial: 0 });
+let tx = 0,
+  ty = 0,
+  zoom = 1,
+  selected,
+  space = false,
+  hand = false,
+  drag,
+  upload,
+  polling;
+let layer = 1;
+const panels = new Map(),
+  materials = new Map(),
+  upscalers = new Map(),
+  submittingUpscale = new Set(),
+  sending = new Set(),
+  pendingImages = new Set();
+const materialOf = (s) => board.materials.find((m) => m.id === s?.materialId);
+const linked = (m) => board.shots.filter((s) => s.materialId === m.id);
+const busy = (s) => pendingImages.has(s?.materialId);
+const hasMedia = (m) => !!(m.refs.length || m.clip || m.audio);
+const num = (item) => String(item.index).padStart(2, '0');
+const materialName = (m) => '素材 ' + num(m);
+const shotName = (s) => '镜头 ' + num(s);
+const upTargets = (s) => board.upscalers.filter((u) => u.source === s.id);
+const upSource = (u) => board.shots.find((s) => s.id === u.source);
+const upLocked = (u) => sending.has(u.id) || active(jobs[u.job]);
+const panelOf = (m) => materials.get(m.id);
+const frames = frameLinks({
+  shots: () => board.shots,
+  jobOf: (s) => jobs[s.job],
+  materialOf,
+  name: shotName,
+  refresh(s, persist) {
+    if (!panels.has(s.id)) return;
+    updateShot(s);
+    const m = materialOf(s);
+    if (m && panelOf(m).dataset.frameUse !== frameUse(m)) refs(m);
+    generationButton(s);
+    connect();
+    if (persist) save();
+  },
+});
+
+for (const el of document.querySelectorAll('[data-icon]')) el.outerHTML = icon(el.dataset.icon);
+
+function save() {
+  try {
+    board.camera = { tx, ty, zoom, width: view.clientWidth, height: view.clientHeight };
+    localStorage.setItem(KEY, JSON.stringify(board));
+  } catch {
+    $('#saved').textContent = '草稿保存失败';
+  }
+}
+
+function point(x, y) {
+  return { x: (x - tx) / zoom, y: (y - ty - bounds().top) / zoom };
+}
+function transform() {
+  world.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + zoom + ')';
+  const step = 24 * zoom * (zoom < 0.5 ? 3 : 1);
+  view.style.backgroundSize = step + 'px ' + step + 'px';
+  view.style.backgroundPosition = tx - step / 2 + 'px ' + (ty - step / 2) + 'px';
+  $('#scale').textContent = Math.round(zoom * 100) + '%';
+}
+function zoomAt(amount, x = view.clientWidth / 2, y = bounds().top + view.clientHeight / 2) {
+  const p = point(x, y);
+  zoom = Math.min(2.5, Math.max(0.08, amount));
+  tx = x - p.x * zoom;
+  ty = y - bounds().top - p.y * zoom;
+  transform();
+  save();
+}
+function layout(x, y, refMode = false) {
+  return compact()
+    ? { ref: { x: x + 29, y }, gen: { x, y: y + (refMode ? 428 : 352) } }
+    : { ref: { x, y: y + 7 }, gen: { x: x + 470, y } };
+}
+function elements(shots) {
+  if (!shots) return [...nodes.children];
+  const list = new Set();
+  for (const s of shots) {
+    if (upscalers.has(s.id)) {
+      list.add(upscalers.get(s.id));
+      const result = panels.get(s.source)?.result;
+      if (result) list.add(result);
+      continue;
+    }
+    const m = materialOf(s);
+    if (m) list.add(panelOf(m));
+    const upstream = panels.get(s.frameLink?.source)?.result;
+    if (upstream) list.add(upstream);
+    for (const el of Object.values(panels.get(s.id))) list.add(el);
+  }
+  return [...list];
+}
+function range(shots) {
+  const boxes = elements(shots);
+  return {
+    x: Math.min(...boxes.map((el) => el.offsetLeft)),
+    y: Math.min(...boxes.map((el) => el.offsetTop)),
+    r: Math.max(...boxes.map((el) => el.offsetLeft + el.offsetWidth)),
+    b: Math.max(...boxes.map((el) => el.offsetTop + el.offsetHeight)),
+  };
+}
+function fit(shots) {
+  const { x, y, r, b } = range(shots),
+    mobile = compact();
+  const w = view.clientWidth,
+    h = view.clientHeight;
+  const pad = mobile ? 24 : w < 920 ? 145 : 185;
+  zoom = Math.max(0.08, Math.min(1, (w - pad) / (r - x), (h - (mobile ? 85 : 140)) / (b - y)));
+  tx = Math.round((w - (x + r) * zoom) / 2 + (!mobile && w < 1000 ? 22 : 0));
+  ty = Math.round((h - (y + b) * zoom) / 2 - (mobile ? 25 : 15));
+  transform();
+  save();
+}
+function move(el, pos) {
+  el.style.left = pos.x + 'px';
+  el.style.top = pos.y + 'px';
+}
+function position(s) {
+  for (const [key, el] of Object.entries(panels.get(s.id))) move(el, s.pos[key]);
+}
+function shotLayout(x, y) {
+  return { gen: { x, y }, result: compact() ? { x: x + 18, y: y + 496 } : { x: x + 530, y: y + 5 } };
+}
+// Leave space for the player that replaces the controls when processing finishes.
+const layoutHeight = (el) => (el.matches('.upscale') ? Math.max(430, el.offsetHeight) : el.offsetHeight);
+function arrange() {
+  let y = 0;
+  const stack = compact();
+  function placeUpscaler(u, x, top) {
+    const el = upscalers.get(u.id);
+    u.pos = { x, y: top };
+    move(el, u.pos);
+    return top + layoutHeight(el) + 64;
+  }
+  function placeShot(s) {
+    const group = panels.get(s.id);
+    s.pos = shotLayout(stack ? 0 : 470, y);
+    if (stack) s.pos.result.y = y + group.gen.offsetHeight + 55;
+    position(s);
+    y = Math.max(...Object.values(group).map((el) => el.offsetTop + el.offsetHeight)) + 64;
+    if (stack && s.job) y = Math.max(y, s.pos.result.y + 430 + 64);
+    let next = stack ? y : s.pos.result.y;
+    for (const u of upTargets(s)) {
+      next = placeUpscaler(u, s.pos.result.x + (stack ? 0 : 490), next);
+      y = Math.max(next, y);
+    }
+  }
+  for (const m of board.materials) {
+    const el = panelOf(m);
+    const top = y;
+    if (stack) y += el.offsetHeight + 58;
+    const targets = linked(m);
+    targets.forEach(placeShot);
+    const lastGen = panels.get(targets.at(-1)?.id)?.gen;
+    const height = lastGen ? lastGen.offsetTop + lastGen.offsetHeight - top : 0;
+    m.pos = stack ? { x: 29, y: top } : { x: 0, y: top + Math.max(0, (height - el.offsetHeight) / 2) };
+    move(el, m.pos);
+    y = Math.max(y, top + el.offsetHeight + 64) + 30;
+  }
+  board.shots.filter((s) => !s.materialId).forEach(placeShot);
+  for (const u of board.upscalers) if (!upSource(u)) y = placeUpscaler(u, stack ? 18 : 470, y);
+  connect();
+  fit();
+}
+function portCenter(el, out, upscale = false) {
+  const x = el.offsetLeft,
+    y = el.offsetTop,
+    w = el.offsetWidth,
+    h = el.offsetHeight;
+  const ratio = upscale && out && el.matches('.result') ? 0.76 : 0.5;
+  return compact() ? { x: x + w * ratio, y: y + (out ? h : 0) } : { x: x + (out ? w : 0), y: y + h * ratio };
+}
+function curve(a, b) {
+  const { x, y } = a,
+    { x: u, y: v } = b;
+  if (compact()) {
+    // Route long vertical branches beside the intervening cards.
+    if (v - y > 350 || v <= y) {
+      const left = Math.min(x, u) - 232;
+      return `M ${x} ${y} C ${x} ${y + 48} ${left} ${y + 8} ${left} ${y + 44} L ${left} ${v - 44} C ${left} ${v - 8} ${u} ${v - 48} ${u} ${v}`;
+    }
+    const dy = Math.max(18, (v - y) / 2);
+    return `M ${x} ${y} C ${x} ${y + dy} ${u} ${v - dy} ${u} ${v}`;
+  }
+  if (u < x) {
+    const mid = Math.abs(v - y) > 440 ? (v + y) / 2 : Math.min(y, v) - 275;
+    return `M ${x} ${y} C ${x + 78} ${y} ${x + 78} ${mid} ${x} ${mid} H ${u} C ${u - 78} ${mid} ${u - 78} ${v} ${u} ${v}`;
+  }
+  const dx = Math.max(42, (u - x) * 0.5);
+  return `M ${x} ${y} C ${x + dx} ${y} ${u - dx} ${v} ${u} ${v}`;
+}
+function connect() {
+  const paths = [];
+  for (const s of board.shots) {
+    const group = panels.get(s.id);
+    if (!group) continue;
+    const m = materialOf(s);
+    if (m) {
+      const a = portCenter(panelOf(m), true),
+        b = portCenter(group.gen, false);
+      const d = curve(a, b),
+        id = 'link' + s.index;
+      paths.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}">
+        <stop stop-color="#92bded"/><stop offset="1" stop-color="#b8e688"/></linearGradient>
+        <g class="edge" data-shot="${esc(s.id)}"><title>${materialName(m)} → ${shotName(s)} · 点击更换或断开</title>
+        <path class="wire" d="${d}" stroke="url(#${id})"/><path class="hit" d="${d}"/></g>`);
+    }
+    const upstream = panels.get(s.frameLink?.source)?.result;
+    if (upstream) {
+      const d = curve(portCenter(upstream, true), portCenter(group.gen, false));
+      paths.push(`<g class="edge frame-edge" data-shot="${esc(s.id)}"><title>上一幕取帧 → ${shotName(s)} · 点击选帧</title>
+        <path class="wire" d="${d}" stroke="#ffbe86"/><path class="hit" d="${d}"/></g>`);
+    }
+    if (group.result)
+      paths.push(
+        `<path class="wire" d="${curve(portCenter(group.gen, true), portCenter(group.result, false))}" stroke="#bd9fef"/>`,
+      );
+  }
+  for (const u of board.upscalers) {
+    const result = panels.get(u.source)?.result,
+      card = upscalers.get(u.id);
+    if (!result || !card) continue;
+    const d = curve(portCenter(result, true, true), portCenter(card, false));
+    paths.push(`<g class="edge upscale-edge" data-upscale="${esc(u.id)}"><title>原片 → 超分 ${num(u)} · 点击更换或断开</title>
+      <path class="wire" d="${d}" stroke="var(--aqua)"/><path class="hit" d="${d}"/></g>`);
+  }
+  $('#links').innerHTML = paths.join('');
+}
+
+function select(s, el) {
+  selected = s;
+  document.querySelector('.node.selected')?.classList.remove('selected');
+  if (el) {
+    el.classList.add('selected');
+    el.style.zIndex = ++layer;
+  }
+}
+function add(source = {}, at = null, focus = true, shared = null) {
+  const top = nodes.children.length ? range().b + 90 : 0;
+  const start = layout(at?.x ?? 0, at?.y ?? top, isRef(source));
+  const m = source.frameOnly ? null : shared || makeMaterial(board, source, start.ref);
+  const s = {
+    id: crypto.randomUUID(),
+    index: ++board.serial,
+    materialId: m?.id || null,
+    pos: shotLayout(start.gen.x, start.gen.y),
+    prompt: source.prompt || '',
+    mode: source.mode || 'fl2va',
+    guideMethod: source.guideMethod,
+    duration: source.duration || 5,
+    upscale: source.upscale || 'off',
+    method: source.method || 'turbo8',
+    effects: [...(source.effects || [])],
+    seed: source.seed ?? null,
+    job: null,
+  };
+  board.shots.push(s);
+  if (shared) refs(m);
+  else if (m) mountMaterial(m);
+  mount(s);
+  select(s, focus ? panels.get(s.id).gen : null);
+  if (focus) fit([s]);
+  return s;
+}
+function branch(m, at) {
+  if (pendingImages.has(m.id)) return message('正在准备素材，请稍候');
+  const siblings = linked(m);
+  const sibling = siblings.find(isRef) || siblings[0];
+  const mode = sibling?.mode || m.mode;
+  const method = sibling?.method || (isRef(m) ? 'pika6' : 'turbo8');
+  const el = panelOf(m);
+  const start = compact()
+    ? { x: m.pos.x - 29, y: m.pos.y + el.offsetHeight + 58 }
+    : { x: m.pos.x + 470, y: m.pos.y };
+  const p = at ? { x: at.x - (compact() ? 207 : 0), y: at.y - (compact() ? 0 : 203) } : start;
+  const s = add({ mode, method, duration: sibling?.duration }, null, false, m);
+  placeBranch(s, p, at, siblings);
+  message(shotName(s) + ' 已连接 ' + materialName(m));
+}
+function clearPosition(g, p) {
+  // Keep the user's manual layout. Move only the new card clear of existing nodes.
+  const neighbors = [...nodes.children].filter(
+    (n) => n !== g && p.x < n.offsetLeft + n.offsetWidth + 40 && p.x + g.offsetWidth + 40 > n.offsetLeft,
+  );
+  for (const n of neighbors.sort((a, b) => a.offsetTop - b.offsetTop)) {
+    if (p.y < n.offsetTop + layoutHeight(n) + 50 && p.y + layoutHeight(g) + 50 > n.offsetTop)
+      p.y = n.offsetTop + layoutHeight(n) + 64;
+  }
+  return p;
+}
+function placeBranch(s, p, at, siblings) {
+  const g = panels.get(s.id).gen;
+  clearPosition(g, p);
+  s.pos = shotLayout(p.x, p.y);
+  position(s);
+  select(s, g);
+  connect();
+  const rect = g.getBoundingClientRect();
+  if (
+    !at ||
+    rect.right > bounds().right ||
+    rect.left < 0 ||
+    rect.top < bounds().top ||
+    rect.bottom > bounds().bottom
+  )
+    fit([...siblings, s]);
+  else save();
+}
+
+function connectFrame(source, target) {
+  if (busy(target)) return message('正在准备素材，请稍候');
+  if (!frames.bind(source, target)) return;
+  const gen = panels.get(target.id).gen;
+  select(target, gen);
+  const rect = gen.getBoundingClientRect();
+  if (rect.top >= bounds().top && rect.top < bounds().bottom && rect.bottom > bounds().bottom - 64)
+    fit([source, target]);
+  else save();
+  message(shotName(target) + ' 已连接 ' + shotName(source) + '，默认取尾帧');
+}
+function nextShot(source, at) {
+  if (jobs[source.job]?.state !== 'done') return message('请先完成上一幕的视频生成');
+  const output = panels.get(source.id).result;
+  const p = at
+    ? { x: at.x - (compact() ? 207 : 0), y: at.y - (compact() ? 0 : 220) }
+    : compact()
+      ? { x: source.pos.result.x - 18, y: source.pos.result.y + output.offsetHeight + 64 }
+      : { x: source.pos.result.x + output.offsetWidth + 110, y: source.pos.result.y };
+  const s = add({ frameOnly: true, mode: 'fl2va', method: 'pika6' }, null, false);
+  connectFrame(source, s);
+  placeBranch(s, p, at, []);
+}
+function outputMenu(source) {
+  if (jobs[source.job]?.state !== 'done') return;
+  choose(shotName(source) + ' · 视频输出', [
+    ['Plus', '新建下一幕', () => nextShot(source), '默认取尾帧作为首帧，不会自动生成'],
+    ['Upscale', '接超分节点', () => addUpscaler(source), '连接完整原片，手动开始超分'],
+    ...board.shots
+      .filter((s) => !frames.wouldLoop(source, s))
+      .map((s) => [
+        'Film',
+        (s.frameLink?.source === source.id ? '选帧 · ' : '连接 ') + shotName(s),
+        () => connectFrame(source, s),
+        s.prompt.slice(0, 38),
+      ]),
+  ]);
+}
+// Manual upscalers follow a shot's output, but submit only the explicitly chosen original job.
+function upscaleFrom(el) {
+  const id = el.closest('[data-upscale]')?.dataset.upscale;
+  return id && board.upscalers.find((u) => u.id === id);
+}
+function repaintUpscalers() {
+  const running = new Set(
+    values()
+      .filter(active)
+      .map((j) => j.sourceJob)
+      .filter(Boolean),
+  );
+  let changed = false;
+  for (const u of board.upscalers) {
+    const el = upscalers.get(u.id);
+    if (!el) continue;
+    const s = upSource(u),
+      original = jobs[s?.job];
+    const kind = u.preset.slice(0, -1);
+    const updated = paintUpscaleCard(el, {
+      source: s && shotName(s),
+      original,
+      job: jobs[u.job],
+      preset: u.preset,
+      locked: upLocked(u),
+      busy: running.has(s?.job) || submittingUpscale.has(s?.job),
+      ready: original?.state === 'done' && !sending.has(s?.id),
+      missingModel: !!status.upscaleModels && !status.upscaleModels.includes(kind),
+    });
+    changed ||= updated;
+  }
+  if (changed) connect();
+}
+function mountUpscaler(u) {
+  const el = createUpscaleCard(num(u), (preset) => {
+    if (upLocked(u)) return;
+    u.preset = preset;
+    repaintUpscalers();
+    save();
+  });
+  el.dataset.upscale = u.id;
+  upscalers.set(u.id, el);
+  nodes.append(el);
+  move(el, u.pos);
+}
+function addUpscaler(source = null, at = null) {
+  if (source && jobs[source.job]?.state !== 'done') return message('请先完成视频生成');
+  mode(false);
+  const near =
+    source ||
+    (panels.get(selected?.id)?.result ? selected : board.shots.find((s) => panels.get(s.id)?.result));
+  const result = panels.get(near?.id)?.result;
+  const pos = at
+    ? { x: at.x - (compact() ? 189 : 0), y: at.y - (compact() ? 0 : 148) }
+    : result
+      ? compact()
+        ? { x: result.offsetLeft, y: result.offsetTop + result.offsetHeight + 64 }
+        : { x: result.offsetLeft + result.offsetWidth + 110, y: result.offsetTop }
+      : { x: compact() ? 18 : 470, y: range().b + 70 };
+  const u = {
+    id: crypto.randomUUID(),
+    index: ++board.upscaleSerial,
+    pos,
+    source: source?.id || null,
+    job: null,
+    preset: 'general2',
+  };
+  board.upscalers.push(u);
+  mountUpscaler(u);
+  repaintUpscalers();
+  const el = upscalers.get(u.id);
+  move(el, clearPosition(el, pos));
+  select(u, el);
+  connect();
+  if (!source) fit();
+  else {
+    const rect = el.getBoundingClientRect();
+    if (
+      !at ||
+      rect.left < 0 ||
+      rect.right > bounds().right ||
+      rect.top < bounds().top ||
+      rect.bottom > bounds().bottom - 64
+    )
+      fit([u]);
+    else save();
+  }
+}
+function linkUpscaler(u, s) {
+  if (upLocked(u)) return message('请等待本次超分结束');
+  if (s && jobs[s.job]?.state !== 'done') return message('请连接已完成的视频输出');
+  if (u.source !== (s?.id || null)) {
+    u.source = s?.id || null;
+    u.job = null;
+  }
+  select(u, upscalers.get(u.id));
+  repaintUpscalers();
+  connect();
+  save();
+}
+function upscaleMenu(u) {
+  if (upLocked(u)) return message('请等待本次超分结束');
+  const choices = board.shots
+    .filter((s) => s.id !== u.source && jobs[s.job]?.state === 'done')
+    .map((s) => [
+      'Film',
+      '连接 ' + shotName(s),
+      () => linkUpscaler(u, s),
+      '原片 · ' + jobs[s.job].duration + ' 秒',
+    ]);
+  if (u.source) choices.push(['X', '断开原片', () => linkUpscaler(u, null), '保留原片和生成记录']);
+  if (!choices.length) return message('画布上还没有已完成的视频输出');
+  choose('超分 ' + num(u) + ' · 选择原片', choices);
+}
+async function submitUpscale(key, upscale) {
+  if (submittingUpscale.has(key)) throw Error('这条原片正在提交超分');
+  submittingUpscale.add(key);
+  repaintUpscalers();
+  try {
+    const job = await api('/api/upscale/' + key, { upscale });
+    jobs[job.id] = job;
+    return job;
+  } finally {
+    submittingUpscale.delete(key);
+    repaintUpscalers();
+  }
+}
+async function startUpscaler(u) {
+  const s = upSource(u);
+  if (upLocked(u) || !s || sending.has(s.id) || jobs[s.job]?.state !== 'done') return;
+  const key = s.job;
+  sending.add(u.id);
+  u.job = null;
+  try {
+    const job = await submitUpscale(key, u.preset);
+    u.job = job.id;
+    save();
+    poll();
+  } catch (err) {
+    message(err.message);
+  } finally {
+    sending.delete(u.id);
+    repaintUpscalers();
+  }
+}
+function upscaleAction(u, action) {
+  if (upLocked(u)) return;
+  if (action === 'up-source') return upscaleMenu(u);
+  if (action === 'up-unlink') return linkUpscaler(u, null);
+  if (action === 'up-start') return startUpscaler(u);
+  if (action === 'up-edit') {
+    u.job = null;
+    repaintUpscalers();
+    save();
+  }
+  if (action === 'up-remove') {
+    ask('移除超分节点？', '只移除节点及其连线，原片和超分记录都会保留。', '移除', () => {
+      upscalers.get(u.id).remove();
+      upscalers.delete(u.id);
+      board.upscalers = board.upscalers.filter((item) => item !== u);
+      select(upSource(u) || board.shots[0]);
+      connect();
+      save();
+    });
+  }
+}
+function node(s, key, html) {
+  const article = document.createElement('article');
+  article.className = 'node ' + key;
+  article.dataset.shot = s.id;
+  article.dataset.key = key;
+  article.innerHTML = html;
+  panels.get(s.id)[key] = article;
+  nodes.append(article);
+  return article;
+}
+const portIn = '<i class="port in"></i>',
+  portOut = '<i class="port out"></i>';
+const btn = (action, symbol, title, cls = '') =>
+  '<button class="' +
+  cls +
+  '" data-do="' +
+  action +
+  '" title="' +
+  title +
+  '" aria-label="' +
+  title +
+  '">' +
+  icon(symbol) +
+  '</button>';
+function head(s, symbol, text, extra) {
+  return (
+    '<div class="subhead"><span class="tile">' +
+    icon(symbol) +
+    '</span>' +
+    text +
+    '<div class="spacer"></div>' +
+    extra +
+    '</div>'
+  );
+}
+function mountMaterial(m) {
+  const el = document.createElement('article');
+  el.className = 'node ref';
+  el.dataset.material = m.id;
+  materials.set(m.id, el);
+  nodes.append(el);
+  move(el, m.pos);
+  refs(m);
+}
+function handle(side) {
+  const hint = side === 'out' ? '拖到镜头连接，拖到空白处新建镜头' : '拖到素材连接，点击更换或断开';
+  return `<button class="port socket ${side}" data-socket="${side}" title="${hint}" aria-label="${hint}"></button>`;
+}
+// A shared material can be a first frame for one shot and a tail for another.
+function frameUse(m) {
+  const targets = linked(m);
+  if (!targets.some((s) => s.frameLink)) return 'none';
+  return targets.every((s) => s.frameLink) ? 'all' : 'mixed';
+}
+function refs(s) {
+  const el = panelOf(s);
+  const targets = linked(s);
+  const use = frameUse(s),
+    maxPics = use === 'none' ? 3 : 2;
+  el.dataset.frameUse = use;
+  if (targets.length) s.mode = targets.some(isRef) ? 'ref2va' : 'fl2va';
+  const prefix =
+    handle('out') +
+    head(
+      s,
+      isRef(s) ? 'Film' : 'Image',
+      materialName(s),
+      `<span class="small source-count">${targets.length ? targets.length + ' 个镜头' : '未连接'}</span>
+      <button class="branch" data-do="branch" title="新建共用此素材的镜头">${icon('Plus')}镜头</button>` +
+        btn('material-menu', 'Ellipsis', '素材操作'),
+    );
+  if (isRef(s)) {
+    el.innerHTML = prefix + referencePanel(s, maxPics);
+    return;
+  }
+  const imgs = s.refs,
+    labels =
+      use === 'mixed'
+        ? ['图 1', '图 2']
+        : use === 'all'
+          ? imgs.length === 1
+            ? ['尾帧']
+            : ['中间帧', '尾帧']
+          : [['首帧'], ['首帧', '尾帧'], ['首帧', '中间帧', '尾帧']][Math.max(0, imgs.length - 1)];
+  s.frame = Math.max(0, Math.min(s.frame, imgs.length - 1));
+  el.innerHTML =
+    prefix +
+    (imgs.length
+      ? '<div class="preview"><img draggable="false" alt="引导图预览" src="' +
+        image(imgs[s.frame]) +
+        '">' +
+        '<div class="img-tools"><button data-do="replace">' +
+        icon('Replace') +
+        '替换</button>' +
+        btn('remove', 'Trash2', '移除图片') +
+        '</div></div>'
+      : '<button class="drop" data-do="pick">' +
+        icon('ImagePlus') +
+        '<strong>' +
+        (use === 'all' ? '添加尾帧（可选）' : '点击上传参考图') +
+        '</strong><span>或拖入、粘贴图片</span></button>') +
+    '<div class="ref-foot">' +
+    (imgs.length
+      ? imgs
+          .map(
+            (id, i) =>
+              '<button class="' +
+              (s.frame === i ? 'active' : '') +
+              '" data-frame="' +
+              i +
+              '"><img src="' +
+              image(id) +
+              '" alt="">' +
+              labels[i] +
+              '</button>',
+          )
+          .join('')
+      : icon('FileImage') + 'PNG / JPG / WebP') +
+    '<div class="spacer"></div>' +
+    (imgs.length < maxPics
+      ? '<button data-do="more">' +
+        icon('Plus') +
+        (use === 'all'
+          ? imgs.length
+            ? '添加中间帧'
+            : '添加尾帧'
+          : use === 'mixed'
+            ? '添加引导图'
+            : imgs.length === 0
+              ? '多图引导'
+              : imgs.length === 1
+                ? '添加尾帧'
+                : '添加中间帧') +
+        '</button>'
+      : '') +
+    '</div>';
+}
+function settingsRow(s) {
+  const gen = panels.get(s.id).gen;
+  gen.querySelector('.gen-foot').innerHTML =
+    '<label class="combo">' +
+    icon('Clock3') +
+    s.duration +
+    ' 秒' +
+    icon('ChevronDown') +
+    '<select aria-label="视频时长">' +
+    Array.from(
+      { length: 11 },
+      (_, i) =>
+        '<option value="' +
+        (i + 5) +
+        '" ' +
+        (s.duration === i + 5 ? 'selected' : '') +
+        '>' +
+        (i + 5) +
+        ' 秒</option>',
+    ).join('') +
+    '</select></label>' +
+    '<span class="spec">' +
+    icon('RectangleHorizontal') +
+    resolution(s.upscale) +
+    '</span><div class="spacer"></div>' +
+    '<button data-do="settings" class="settings ' +
+    ((s.upscale && s.upscale !== 'off') || s.effects.length || s.method !== 'turbo8' || s.seed != null
+      ? 'tuned'
+      : '') +
+    '" title="' +
+    esc(methodName(s.method)) +
+    '">' +
+    icon('SlidersHorizontal') +
+    '参数</button>';
+}
+function updateShot(s) {
+  const g = panels.get(s.id).gen;
+  const m = materialOf(s);
+  const chip = g.querySelector('.source-chip');
+  const thumb = m?.refs.length
+    ? m.refs.map((id) => `<img src="${esc(image(id))}" draggable="false" alt="">`).join('')
+    : icon(m?.clip ? 'Film' : 'Image');
+  const role =
+    s.frameLink && !isRef(s) && m?.refs.length ? (m.refs.length === 1 ? ' · 尾帧' : ' · 中间及尾帧') : '';
+  chip.innerHTML =
+    thumb + (m ? materialName(m) + role : s.frameLink ? '加参考图' : '连接素材') + icon('ChevronDown');
+  chip.title = m ? '更换或断开素材连接' : '选择已有素材或新建素材';
+  g.classList.toggle('detached', !m);
+  frames.paint(s, g.querySelector('.frame-strip'));
+  updateGenerator(s, g, combinedMedia(s, m));
+  checkBindings(s);
+}
+// Never silently change a prompt when a shared input is removed or rewired.
+function checkBindings(s) {
+  const g = panels.get(s.id).gen;
+  const warning = g.querySelector('.binding-warning');
+  const tags = new Set(Array.from(g.querySelectorAll('[data-insert]'), (el) => el.dataset.insert));
+  const missing =
+    isRef(s) &&
+    (s.materialId || s.frameLink) &&
+    s.prompt.match(/<(?:Picture|Video|Audio)\s+\d+>/g)?.find((tag) => !tags.has(tag));
+  warning.hidden = !missing;
+  warning.textContent = missing ? '缺少 ' + missing + '，请检查素材或提示词' : '';
+  return missing;
+}
+function mount(s) {
+  panels.set(s.id, {});
+  const g = node(
+    s,
+    'gen',
+    handle('in') +
+      head(
+        s,
+        'Clapperboard',
+        selectors,
+        '<span class="tag">MiniMax H3</span>' + btn('menu', 'Ellipsis', '镜头操作'),
+      ) +
+      '<div class="frame-strip" hidden></div><div class="prompt"><div class="field-caption"><span class="shot-no">' +
+      shotName(s) +
+      '</span><button class="source-chip" data-do="link"></button><div class="spacer"></div><button class="example" data-do="example">' +
+      icon('WandSparkles') +
+      '示例提示词</button></div>' +
+      '<textarea aria-label="提示词" rows="4" maxlength="6000" placeholder="描述你想要的画面、动作和镜头运动…"></textarea><div class="chars"></div></div>' +
+      '<div class="bindings" hidden></div><div class="binding-warning" hidden></div><div class="gen-foot"></div><button class="primary" data-do="generate"></button>',
+  );
+  const field = g.querySelector('textarea');
+  field.value = s.prompt;
+  field.oninput = () => {
+    s.prompt = field.value;
+    const wasHidden = g.querySelector('.binding-warning').hidden;
+    checkBindings(s);
+    if (wasHidden !== g.querySelector('.binding-warning').hidden) connect();
+    g.querySelector('.chars').textContent = s.prompt.length + ' / 6000';
+    save();
+  };
+  g.querySelector('.chars').textContent = s.prompt.length + ' / 6000';
+  settingsRow(s);
+  updateShot(s);
+  renderJob(s);
+}
+function generationButton(s) {
+  const group = panels.get(s.id);
+  const button = group.gen.querySelector('[data-do=generate]');
+  const j = jobs[s.job];
+  const processing = active(j) || sending.has(s.id);
+  const waiting = isRef(s) && status.refReady === false;
+  const hint =
+    status.refProgress == null
+      ? 'Ref2VA 权重未就绪'
+      : status.refProgress >= 100
+        ? '正在核对权重'
+        : '权重下载 ' + status.refProgress + '%';
+  const frameStatus = frames.blocked(s);
+  const missingSource = !s.materialId && !s.frameLink;
+  button.disabled = processing || waiting || busy(s) || missingSource || !!frameStatus;
+  const html = processing
+    ? icon('LoaderCircle') + (active(j) ? label(j) : '提交中')
+    : frameStatus
+      ? frameStatus
+      : missingSource
+        ? '请先连接素材'
+        : busy(s)
+          ? '正在准备素材…'
+          : waiting
+            ? icon('Download') + hint
+            : icon('Sparkles') + '生成视频<span class="key">⌘ ↵</span>';
+  if (button.dataset.render !== html) {
+    button.innerHTML = html;
+    button.dataset.render = html;
+  }
+}
+function renderJob(s) {
+  const group = panels.get(s.id),
+    j = jobs[s.job],
+    g = group.gen;
+  generationButton(s);
+  if (j) {
+    if (!group.result) {
+      g.insertAdjacentHTML('beforeend', portOut);
+      node(s, 'result', '');
+    }
+    const result = group.result;
+    if (result.dataset.state !== j.state || result.dataset.id !== j.id || j.state === 'running') {
+      result.dataset.state = j.state;
+      result.dataset.id = j.id;
+      result.innerHTML =
+        portIn +
+        (j.state === 'done'
+          ? '<button class="port socket out output-port" data-socket="output" aria-label="拖到下一个镜头取帧" title="拖到镜头或空白处，自动提取尾帧"></button>' +
+            '<button class="port socket out upscale-out" data-socket="up-out" aria-label="拖出原片连接超分" title="拖到空白处新建超分节点，或接到已有超分节点"></button>'
+          : '') +
+        head(s, 'Film', '视频输出', '<span class="small">' + j.duration + ' 秒 · 24 fps</span>') +
+        (j.state === 'done'
+          ? video(j) +
+            '<div class="output-branches"><button class="continue-shot" data-do="next-shot">' +
+            icon('Plus') +
+            '用尾帧续接下一幕</button><button class="attach-upscale" data-do="up-add" title="新建超分节点，也可从青色圆点拖线">' +
+            icon('Upscale') +
+            '接超分</button></div>'
+          : progress(j)) +
+        '<div class="row"><span class="detail">' +
+        (j.mode === 'ref2va' ? 'Ref2VA · ' : '') +
+        esc(methodName(j.method)) +
+        '</span><div class="spacer"></div>' +
+        jobControls(j, true) +
+        '</div>';
+    }
+  }
+  position(s);
+  connect();
+}
+function discardMaterial(m) {
+  if (linked(m).length) return;
+  panelOf(m).remove();
+  materials.delete(m.id);
+  board.materials = board.materials.filter((other) => other !== m);
+  if (selected === m) select(board.shots[0]);
+}
+function removeShot(s) {
+  if (active(jobs[s.job]) || sending.has(s.id)) return message('请先停止这个镜头的任务');
+  if (upTargets(s).some(upLocked)) return message('请等待关联的超分任务结束');
+  if (busy(s)) return message('请稍候，正在准备素材');
+  const m = materialOf(s);
+  Object.values(panels.get(s.id)).forEach((el) => el.remove());
+  panels.delete(s.id);
+  board.shots = board.shots.filter((other) => other !== s);
+  for (const u of upTargets(s)) linkUpscaler(u, null);
+  for (const target of frames.targets(s)) frames.disconnect(target);
+  if (m) {
+    if (!linked(m).length && !hasMedia(m)) discardMaterial(m);
+    else refreshMedia(m);
+  }
+  if (!board.shots.length) add();
+  select(board.shots[0]);
+  connect();
+  fit();
+}
+
+async function generate(s) {
+  if (!s || active(jobs[s.job]) || sending.has(s.id)) return;
+  if (busy(s)) return message('参考素材正在上传，请稍候');
+  if (isRef(s) && status.refReady === false) return message('Ref2VA 权重尚未就绪，可先准备参考素材');
+  const m = materialOf(s);
+  const frameStatus = frames.blocked(s);
+  if (frameStatus) return message(frameStatus);
+  if (!m && !s.frameLink) return sourceMenu(s);
+  if (!s.frameLink && !m.refs.length && !(isRef(s) && (m.clip || m.audio))) {
+    message(isRef(s) ? '请先添加一种参考素材' : '请先添加一张首帧参考图');
+    pick(m);
+    return;
+  }
+  if (!s.prompt.trim()) {
+    message('请先填写提示词');
+    panels.get(s.id).gen.querySelector('textarea').focus();
+    return;
+  }
+  if (checkBindings(s)) {
+    panels.get(s.id).gen.querySelector('textarea').focus();
+    return message('请先补齐提示词引用的素材，或修改提示词');
+  }
+  sending.add(s.id);
+  renderJob(s);
+  repaintUpscalers();
+  try {
+    const job = await api('/api/jobs', jobInput(s, m));
+    jobs[job.id] = job;
+    s.job = job.id;
+    renderJob(s);
+    frames.targets(s).forEach(frames.watch);
+    fit([s]);
+    save();
+    poll();
+  } catch (e) {
+    message(e.message);
+  } finally {
+    sending.delete(s.id);
+    renderJob(s);
+    repaintUpscalers();
+  }
+}
+function pick(s, mode = 'add') {
+  upload = { s, mode, frame: s.frame };
+  $('#file').accept = accepted(s, mode);
+  $('#file').multiple = mode === 'add' || mode === 'image';
+  $('#file').value = '';
+  $('#file').click();
+}
+function refreshShot(s) {
+  settingsRow(s);
+  updateShot(s);
+  generationButton(s);
+}
+function refreshMedia(m) {
+  const targets = linked(m);
+  refs(m);
+  for (const s of targets) {
+    refreshShot(s);
+    if (compact() && s.pos.gen.y >= m.pos.y && Math.abs(s.pos.gen.x + 29 - m.pos.x) < 380) {
+      const offset = m.pos.y + panelOf(m).offsetHeight + 42 - s.pos.gen.y;
+      if (offset > 0) {
+        s.pos.gen.y += offset;
+        s.pos.result.y += offset;
+      }
+      const min = s.pos.gen.y + panels.get(s.id).gen.offsetHeight + 42;
+      if (s.pos.result.y < min) s.pos.result.y = min;
+      position(s);
+    }
+  }
+  connect();
+}
+function syncMedia(m) {
+  refreshMedia(m);
+  save();
+  const n = linked(m).length;
+  if (n > 1) message(materialName(m) + ' 已同步到 ' + n + ' 个镜头');
+}
+async function importImages(m, files, mode = 'add', frame = m.frame) {
+  if (!files.length || !materials.has(m.id)) return;
+  if (pendingImages.has(m.id)) return message('正在读取参考素材');
+  pendingImages.add(m.id);
+  linked(m).forEach(generationButton);
+  const el = panelOf(m);
+  el.classList.add('uploading');
+  const before = isRef(m);
+  try {
+    const notice = await uploadMedia(m, files, mode, frame, frameUse(m) !== 'none');
+    if (!before && isRef(m)) {
+      for (const s of linked(m)) setMode(s, 'ref2va');
+    }
+    syncMedia(m);
+    if (notice) message(notice);
+  } catch (e) {
+    message(e.message);
+  } finally {
+    pendingImages.delete(m.id);
+    linked(m).forEach(generationButton);
+    el.classList.remove('uploading');
+  }
+}
+$('#file').onchange = (e) => importImages(upload.s, [...e.target.files], upload.mode, upload.frame);
+function shotFrom(el) {
+  const id = el.closest('.node')?.dataset.shot;
+  return id && board.shots.find((s) => s.id === id);
+}
+function materialFrom(el) {
+  const id = el.closest('.ref')?.dataset.material;
+  return id && board.materials.find((m) => m.id === id);
+}
+nodes.addEventListener('focusin', (e) => {
+  const item = upscaleFrom(e.target) || materialFrom(e.target) || shotFrom(e.target);
+  if (item && selected !== item) select(item, e.target.closest('.node'));
+});
+const current = () => selected || board.shots[0];
+const sourceFor = (item) => (materials.has(item.id) ? item : materialOf(item));
+
+function rewire(s, m) {
+  const old = materialOf(s);
+  if (old === m) return;
+  if (s.frameLink && m?.refs.length >= 3) return message('上一幕取帧占用一张图，最多另接两张图片');
+  if (busy(s) || pendingImages.has(m?.id)) return message('请稍候，正在准备素材');
+  s.materialId = m?.id || null;
+  if (old) {
+    if (m && !linked(old).length && !hasMedia(old)) discardMaterial(old);
+    else refreshMedia(old);
+  }
+  if (m) {
+    // A new, untouched shot follows the reference mode. Configured shots keep their settings.
+    const blank =
+      !s.prompt && !s.job && s.method === 'turbo8' && !s.effects.length && s.seed == null && s.duration === 5;
+    if (isRef(m) && (blank || (!m.refs.length && (m.clip || m.audio)))) setMode(s, 'ref2va');
+    refreshMedia(m);
+  } else {
+    refreshShot(s);
+    connect();
+  }
+  select(s, panels.get(s.id).gen);
+  save();
+  message(shotName(s) + (m ? ' 已连接 ' + materialName(m) : ' 已断开素材连接'));
+}
+function newMaterial(s, original) {
+  const x = compact() ? s.pos.gen.x + 29 : s.pos.gen.x - 470;
+  let y = compact() ? s.pos.gen.y - 430 : s.pos.gen.y;
+  for (const n of [...nodes.children].sort((a, b) => b.offsetTop - a.offsetTop)) {
+    if (
+      x + 390 > n.offsetLeft &&
+      x < n.offsetLeft + n.offsetWidth + 34 &&
+      y + 420 > n.offsetTop &&
+      y < n.offsetTop + n.offsetHeight + 34
+    )
+      y = n.offsetTop - 430;
+  }
+  const m = makeMaterial(board, original || s, { x, y });
+  mountMaterial(m);
+  rewire(s, m);
+  fit([s]);
+  return m;
+}
+function sourceMenu(s) {
+  const m = materialOf(s);
+  const choices = board.materials
+    .filter((other) => other !== m)
+    .map((other) => [
+      'Image',
+      '连接 ' + materialName(other),
+      () => rewire(s, other),
+      mediaTypes(other)
+        .map((item) => item.label)
+        .join(' · ') || '空素材',
+    ]);
+  if (m) {
+    choices.push(['Copy', '转为独立素材', () => newMaterial(s, m), '复制当前素材，以后单独修改']);
+    choices.push(['X', '断开连接', () => rewire(s, null), '保留镜头参数和原素材']);
+  }
+  choices.push(['Plus', '连接新素材', () => newMaterial(s)]);
+  if (s.frameLink) choices.push(['X', '断开上一幕取帧', () => frames.disconnect(s)]);
+  choose(shotName(s) + (m ? ' · ' + materialName(m) : ' · 连接素材'), choices);
+}
+function materialMenu(m) {
+  const targets = linked(m);
+  const choices = [
+    ['Plus', '新建共享镜头', () => branch(m), '新镜头会跟随这份素材更新'],
+    ...board.shots
+      .filter((s) => s.materialId !== m.id)
+      .map((s) => ['Clapperboard', '连接 ' + shotName(s), () => rewire(s, m), s.prompt.slice(0, 44)]),
+    ...targets.map((s) => ['X', '断开 ' + shotName(s), () => rewire(s, null)]),
+  ];
+  if (!targets.length)
+    choices.push([
+      'Trash2',
+      '移除素材节点',
+      () =>
+        ask('移除' + materialName(m) + '？', '只移除画布上的节点，保留本地文件。', '移除', () => {
+          discardMaterial(m);
+          connect();
+          save();
+        }),
+    ]);
+  choose(materialName(m) + ' · ' + targets.length + ' 个镜头', choices);
+}
+function uploadTarget(item) {
+  if (upscalers.has(item.id)) {
+    message('超分节点只连接已生成的视频输出');
+    return null;
+  }
+  return sourceFor(item) || newMaterial(item);
+}
+document.addEventListener('paste', (e) => {
+  if ($('#modal').open) return;
+  const files = [...e.clipboardData.files].filter((f) => /^(image|video|audio)\//.test(f.type));
+  if (files.length) {
+    e.preventDefault();
+    const m = uploadTarget(current());
+    if (m) importImages(m, files);
+  }
+});
+const dropItem = (target) => upscaleFrom(target) || materialFrom(target) || shotFrom(target) || current();
+document.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  document.querySelector('.ref.over')?.classList.remove('over');
+  const m = sourceFor(dropItem(e.target));
+  if (m) panelOf(m).classList.add('over');
+});
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) document.querySelector('.ref.over')?.classList.remove('over');
+});
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  document.querySelector('.ref.over')?.classList.remove('over');
+  if ($('#modal').open || !e.dataTransfer.files.length) return;
+  const m = uploadTarget(dropItem(e.target));
+  if (!m) return;
+  select(m, panelOf(m));
+  importImages(m, [...e.dataTransfer.files]);
+});
+
+function shotMenu(s) {
+  choose('镜头 ' + String(s.index).padStart(2, '0'), [
+    [
+      'Copy',
+      '复制镜头',
+      () => add({ ...s, ...(combinedMedia(s, materialOf(s)) || {}), mode: s.mode }),
+      '复制一份独立素材和当前参数',
+    ],
+    ['Focus', '定位到此镜头', () => fit([s])],
+    ['Image', '素材连接', () => sourceMenu(s)],
+    [
+      'SlidersHorizontal',
+      '生成参数',
+      () =>
+        openSettings(s, () => {
+          settingsRow(s);
+          save();
+        }),
+    ],
+    [
+      'Trash2',
+      '删除镜头',
+      () =>
+        ask(
+          '删除这个镜头？',
+          frames.targets(s).length || upTargets(s).length
+            ? '同时断开此镜头的取帧和超分连线，保留其他节点及生成记录。'
+            : '只移除当前镜头，保留已有素材、其他镜头和生成记录。',
+          '删除',
+          () => removeShot(s),
+        ),
+    ],
+  ]);
+}
+function mediaAction(m, button) {
+  if (pendingImages.has(m.id)) return message('请稍候，正在准备素材');
+  if (button.dataset.media !== undefined || button.dataset.frame !== undefined) {
+    const item = mediaTypes(m)[Number(button.dataset.media ?? button.dataset.frame)];
+    m.viewMedia = item.type;
+    if (item.index !== undefined) m.frame = item.index;
+    refs(m);
+    save();
+    return;
+  }
+  switch (button.dataset.do) {
+    case 'branch':
+      return branch(m);
+    case 'material-menu':
+      return materialMenu(m);
+    case 'image':
+    case 'video':
+    case 'audio':
+    case 'replace':
+      return pick(m, button.dataset.do);
+    case 'pick':
+    case 'more':
+      return pick(m);
+    case 'remove':
+      if (isRef(m) && m.viewMedia === 'video') {
+        m.clip = null;
+        m.clipHasAudio = false;
+        m.clipDuration = null;
+        m.soundtrack = false;
+      } else if (isRef(m) && m.viewMedia === 'audio') m.audio = null;
+      else m.refs.splice(m.frame, 1);
+      syncMedia(m);
+      break;
+  }
+}
+nodes.addEventListener('click', (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  const m = materialFrom(button);
+  const s = shotFrom(button);
+  const u = upscaleFrom(button);
+  if (button.dataset.socket) {
+    if (e.detail === 0) activateSocket(button.dataset.socket, u || m || s);
+    return;
+  }
+  if (u) return upscaleAction(u, button.dataset.do);
+  if (m) return mediaAction(m, button);
+  if (!s) return;
+  if (busy(s)) return message('请稍候，正在准备素材');
+  if (button.dataset.insert) {
+    const field = panels.get(s.id).gen.querySelector('textarea');
+    field.focus();
+    field.setRangeText(button.dataset.insert + ' ', field.selectionStart, field.selectionEnd, 'end');
+    field.oninput();
+    return;
+  }
+  switch (button.dataset.do) {
+    case 'up-add':
+      return addUpscaler(s);
+    case 'next-shot':
+      return nextShot(s);
+    case 'pick-frame':
+      return frames.edit(s);
+    case 'unlink-frame':
+      return frames.disconnect(s);
+    case 'link':
+      return sourceMenu(s);
+    case 'fl2va':
+    case 'ref2va':
+      if ((s.mode || 'fl2va') === button.dataset.do) break;
+      setMode(s, button.dataset.do);
+      if (materialOf(s)) refreshMedia(materialOf(s));
+      else {
+        refreshShot(s);
+        connect();
+      }
+      save();
+      if (compact()) fit([s]);
+      break;
+    case 'settings':
+      openSettings(s, () => {
+        settingsRow(s);
+        save();
+      });
+      break;
+    case 'menu':
+      shotMenu(s);
+      break;
+    case 'example':
+      (isRef(s) ? referenceExamples.bind(null, combinedMedia(s, materialOf(s)) || { refs: [] }) : examples)(
+        (text) => {
+          const field = panels.get(s.id).gen.querySelector('textarea');
+          field.value = text;
+          field.oninput();
+          field.focus();
+        },
+      );
+      break;
+    case 'generate':
+      generate(s);
+      break;
+  }
+});
+nodes.addEventListener('change', (e) => {
+  if (e.target.matches('[data-soundtrack]')) {
+    const m = materialFrom(e.target);
+    m.soundtrack = e.target.checked;
+    syncMedia(m);
+    return;
+  }
+  if (!e.target.matches('select')) return;
+  const s = shotFrom(e.target);
+  s.duration = Number(e.target.value);
+  settingsRow(s);
+  save();
+});
+
+function showRecords() {
+  const records = $('#records');
+  if (!values().length) {
+    records.innerHTML =
+      '<div class="empty">' +
+      icon('History') +
+      '还没有生成记录<p class="detail">生成的视频会保存在这台 Mac 上</p></div>';
+    return;
+  }
+  records.querySelector('.empty')?.remove();
+  let before = records.firstElementChild;
+  for (const j of values().sort((a, b) => b.created - a.created)) {
+    let el = $('#job-' + j.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'job-' + j.id;
+      el.className = 'record';
+      records.insertBefore(el, before);
+    }
+    before = el.nextElementSibling;
+    const stamp = j.state + j.stage + (j.upscaleFrames || 0);
+    if (el.dataset.status !== stamp) {
+      el.innerHTML = historyRow(j);
+      el.dataset.status = stamp;
+    }
+  }
+}
+function closeDrawer() {
+  drawer.querySelectorAll('video').forEach((el) => el.pause());
+  drawer.hidden = true;
+}
+$('#closeDrawer').onclick = closeDrawer;
+$('#history').onclick = () => {
+  if (!drawer.hidden) return closeDrawer();
+  drawer.hidden = false;
+  showRecords();
+};
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-job]');
+  if (!el) return;
+  const key = el.dataset.job,
+    j = jobs[key];
+  try {
+    switch (el.dataset.action) {
+      case 'upscale':
+        openUpscale(async (upscale) => {
+          await submitUpscale(key, upscale);
+          drawer.hidden = false;
+          showRecords();
+          poll();
+        });
+        break;
+      case 'cancel':
+        ask(
+          j?.sourceJob ? '停止本次超分？' : '停止这次生成？',
+          j?.sourceJob ? '原片和生成记录都会保留。' : '已完成的阶段和日志将保留，本次任务不会重新提交。',
+          j?.sourceJob ? '停止超分' : '停止生成',
+          async () => {
+            await api('/api/jobs/' + key + '/cancel', {});
+            poll();
+          },
+        );
+        break;
+      case 'reveal':
+        await api('/api/jobs/' + key + '/reveal', {});
+        break;
+      case 'reuse':
+        closeDrawer();
+        add(j);
+        break;
+    }
+  } catch (err) {
+    message(err.message);
+  }
+});
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const known = new Set(Object.keys(jobs));
+    status = await api('/api/status');
+    const updated = Object.fromEntries(status.jobs.map((j) => [j.id, j]));
+    // A submission can complete while an older status request is in flight.
+    for (const j of values()) if (!known.has(j.id) && !updated[j.id]) updated[j.id] = j;
+    for (const s of board.shots) {
+      const rendered = panels.get(s.id)?.result?.dataset;
+      if (
+        updated[s.job] &&
+        (rendered?.id !== s.job ||
+          rendered?.state !== updated[s.job].state ||
+          updated[s.job].state === 'running' ||
+          JSON.stringify(updated[s.job]) !== JSON.stringify(jobs[s.job]))
+      ) {
+        const pollingWasActive = active(jobs[s.job]);
+        jobs[s.job] = updated[s.job];
+        renderJob(s);
+        if (jobs[s.job].state === 'done' && pollingWasActive) message('视频已生成，可以播放或下载');
+      }
+    }
+    jobs = updated;
+    repaintUpscalers();
+    board.shots.forEach(frames.watch);
+    if (!drawer.hidden) showRecords();
+  } catch (err) {
+    status.error = err.message;
+  } finally {
+    polling = false;
+  }
+  for (const s of board.shots) {
+    generationButton(s);
+  }
+  const count = values().filter(active).length;
+  $('#count').textContent = count;
+  $('#count').hidden = !count;
+  $('#status').className = status.error ? 'warn' : 'ready';
+  $('#status span').textContent = status.error ? '连接异常' : count ? '正在生成' : 'ComfyUI 就绪';
+}
+$('#status').onclick = () => openStatus(status);
+$('#help').onclick = openHelp;
+$('#rename').onclick = () =>
+  ask(
+    '画布名称',
+    '',
+    '保存',
+    (name) => {
+      board.title = name.trim() || '未命名画布';
+      $('#title').textContent = board.title;
+      save();
+    },
+    board.title,
+  );
+
+function mode(useHand) {
+  hand = useHand;
+  view.classList.toggle('panning', hand || space);
+  $('#select').classList.toggle('active', !hand);
+  $('#hand').classList.toggle('active', hand);
+}
+$('#select').onclick = () => mode(false);
+$('#hand').onclick = () => mode(true);
+$('#insert').onclick = () => {
+  const m = uploadTarget(current());
+  if (m) pick(m);
+};
+$('#add-upscale').onclick = () => addUpscaler();
+$('#plus').onclick = () => zoomAt(zoom * 1.16);
+$('#minus').onclick = () => zoomAt(zoom / 1.16);
+$('#scale').onclick = () => zoomAt(1);
+$('#fit').onclick = () => fit();
+$('#arrange').onclick = arrange;
+$('#new').onclick = $('#add').onclick = () => {
+  mode(false);
+  add();
+  if (board.shots.length === 2 && !compact()) fit();
+};
+view.addEventListener(
+  'wheel',
+  (e) => {
+    if (e.target.closest('textarea') && e.target.scrollHeight > e.target.clientHeight && !e.ctrlKey) return;
+    e.preventDefault();
+    if (drag) return;
+    zoomAt(
+      zoom * Math.exp(-Math.max(-240, Math.min(240, e.deltaY)) * (e.ctrlKey ? 0.011 : 0.0018)),
+      e.clientX,
+      e.clientY,
+    );
+  },
+  { passive: false },
+);
+view.addEventListener('dblclick', (e) => {
+  if (e.target.closest('.node,.edge') || hand || space || drag) return;
+  const { x, y } = point(e.clientX, e.clientY);
+  add({}, { x, y }, false);
+  save();
+});
+function openSocket(item) {
+  if (pendingImages.has(item.id) || busy(item)) return message('正在准备素材，请稍候');
+  if (materials.has(item.id)) materialMenu(item);
+  else sourceMenu(item);
+}
+function activateSocket(socket, item) {
+  if (socket === 'up-in') return upscaleMenu(item);
+  if (socket === 'up-out') return addUpscaler(item);
+  if (socket === 'output') return outputMenu(item);
+  openSocket(item);
+}
+$('#links').addEventListener('click', (e) => {
+  const edge = e.target.closest('.edge');
+  if (!edge || hand || space) return;
+  const u = upscaleFrom(edge);
+  if (u) return upscaleMenu(u);
+  const s = board.shots.find((s) => s.id === edge.dataset.shot);
+  if (!s) return;
+  if (edge.classList.contains('frame-edge')) frames.edit(s);
+  else openSocket(s);
+});
+
+function wireTarget(e) {
+  // Pointer capture keeps drags alive outside the card. Hit-test the actual release point.
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  if (!el || !view.contains(el)) return {};
+  const card = el.closest('.node');
+  if (!card) return { blank: true };
+  if (drag.output && card.matches('.upscale')) return { card };
+  if (drag.socket === 'up-in') return card.querySelector('.upscale-out') ? { card } : {};
+  if (drag.socket === 'up-out') return {};
+  if (drag.out ? card.matches('.gen') : card.matches('.ref') || card.querySelector('.output-port'))
+    return { card };
+  return {};
+}
+function previewWire(e) {
+  const { card, blank } = wireTarget(e);
+  if (card !== drag.target) {
+    drag.target?.classList.remove('wire-target');
+    card?.classList.add('wire-target');
+    drag.target = card;
+  }
+  const { out, el } = drag;
+  const upscale = drag.socket === 'up-in' || drag.socket === 'up-out' || card?.matches('.upscale');
+  const frameWire = drag.output || card?.matches('.result');
+  const start = portCenter(el, out, upscale);
+  const end = card ? portCenter(card, !out, upscale) : point(e.clientX, e.clientY);
+  const line = $('#live-wire');
+  line.setAttribute('d', out ? curve(start, end) : curve(end, start));
+  line.classList.toggle('snapped', !!card);
+  line.classList.toggle('frame-preview', !!frameWire);
+  line.classList.toggle('up-preview', !!upscale);
+  const tip = $('#wire-tip');
+  tip.hidden = false;
+  tip.textContent = upscale
+    ? card
+      ? '松开连接原片，手动开始超分'
+      : out && blank
+        ? '松开新建超分节点'
+        : out
+          ? '拖到超分节点或空白处'
+          : '拖到已完成的视频输出'
+    : frameWire
+      ? card
+        ? '松开连接上一幕画面'
+        : blank
+          ? '松开，用尾帧续接下一幕'
+          : '拖到下一个镜头'
+      : card
+        ? '松开连接 ' + (out ? shotName(shotFrom(card)) : materialName(materialFrom(card)))
+        : out && blank
+          ? '松开新建共享镜头'
+          : out
+            ? '拖到镜头或空白处'
+            : '拖到素材节点';
+  tip.style.left = Math.max(6, Math.min(e.clientX + 18, innerWidth - tip.offsetWidth - 10)) + 'px';
+  tip.style.top = Math.max(bounds().top + 4, e.clientY - 44) + 'px';
+}
+view.addEventListener('pointerdown', (e) => {
+  if (e.button === 2 || drag) return;
+  if (!drawer.hidden) closeDrawer();
+  const el = e.target.closest('.node'),
+    m = materialFrom(e.target),
+    u = el && upscaleFrom(el);
+  const item = u || m || shotFrom(e.target);
+  const pan = hand || space || e.button === 1;
+  const socket = e.target.closest('[data-socket]')?.dataset.socket;
+  const wire = !pan && !!socket;
+  if (!pan && el) {
+    select(item, el);
+    if (!wire && e.target.closest('button,textarea,select,video,audio,input,a,label,.prompt,.progress'))
+      return;
+    if (wire) {
+      if (u && upLocked(u)) return message('请等待本次超分结束');
+      if (busy(item) || pendingImages.has(item.id)) return message('正在准备素材，请稍候');
+      e.preventDefault();
+    }
+  } else if (!pan) {
+    if (e.target.closest('.edge')) return;
+    select(selected);
+  }
+  const pos = pan || !el || wire ? null : m || u ? item.pos : item.pos[el.dataset.key];
+  drag = {
+    id: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    pos,
+    el,
+    item,
+    wire,
+    socket,
+    output: el?.matches('.result'),
+    out: !!m || el?.matches('.result'),
+    startX: pos ? pos.x : tx,
+    startY: pos ? pos.y : ty,
+  };
+  view.setPointerCapture(e.pointerId);
+  view.classList.add(wire ? 'wiring' : 'moving');
+});
+view.addEventListener('pointermove', (e) => {
+  if (drag?.id !== e.pointerId) return;
+  const dx = e.clientX - drag.x,
+    dy = e.clientY - drag.y;
+  if (drag.wire) {
+    if (Math.hypot(dx, dy) > 4) drag.moved = true;
+    if (drag.moved) previewWire(e);
+  } else if (drag.pos) {
+    drag.pos.x = drag.startX + dx / zoom;
+    drag.pos.y = drag.startY + dy / zoom;
+    move(drag.el, drag.pos);
+    connect();
+  } else {
+    tx = drag.startX + dx;
+    ty = drag.startY + dy;
+    transform();
+  }
+});
+function endDrag(e) {
+  if (!drag || (e && e.pointerId !== drag.id)) return;
+  const prev = drag;
+  const finish = prev.wire && e?.type === 'pointerup';
+  const { card, blank } = finish ? wireTarget(e) : {};
+  drag = null;
+  view.classList.remove('moving', 'wiring');
+  if (!prev.wire) return save();
+  prev.target?.classList.remove('wire-target');
+  $('#live-wire').removeAttribute('d');
+  $('#wire-tip').hidden = true;
+  if (!finish) return;
+  if (!prev.moved && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 4)
+    return activateSocket(prev.socket, prev.item);
+  if (card) {
+    if (prev.socket === 'up-in') linkUpscaler(prev.item, shotFrom(card));
+    else if (card.matches('.upscale')) linkUpscaler(upscaleFrom(card), prev.item);
+    else if (prev.output) connectFrame(prev.item, shotFrom(card));
+    else if (card.matches('.result')) connectFrame(shotFrom(card), prev.item);
+    else if (prev.out) rewire(shotFrom(card), prev.item);
+    else rewire(prev.item, materialFrom(card));
+  } else if (prev.out && blank) {
+    const create = prev.socket === 'up-out' ? addUpscaler : prev.output ? nextShot : branch;
+    create(prev.item, point(e.clientX, e.clientY));
+  }
+}
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
+  view.addEventListener(event, endDrag);
+window.addEventListener('blur', () => {
+  space = false;
+  mode(hand);
+  endDrag();
+});
+window.addEventListener('keydown', (e) => {
+  if ($('#modal').open || e.isComposing) return;
+  if (drag) {
+    if (e.key === 'Escape') endDrag();
+    return;
+  }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    const item = current();
+    if (upscalers.has(item.id)) return message('请在超分节点中点击「开始超分」');
+    if (materials.has(item.id)) {
+      const shots = linked(item);
+      if (shots.length !== 1) return message('请先选中要生成的镜头');
+      generate(shots[0]);
+    } else generate(item);
+    return;
+  }
+  if (e.target.closest('textarea,input,select,video,audio') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'Space' && !e.target.closest('button')) {
+    e.preventDefault();
+    space = true;
+    mode(hand);
+  }
+  if (e.repeat) return;
+  switch (e.key.toLowerCase()) {
+    case 'escape':
+      closeDrawer();
+      mode(false);
+      break;
+    case 'v':
+      mode(false);
+      break;
+    case 'h':
+      mode(true);
+      break;
+    case 'n':
+      $('#new').click();
+      break;
+    case 'f':
+      fit();
+      break;
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') {
+    space = false;
+    mode(hand);
+  }
+});
+let mobile = compact();
+window.addEventListener('resize', () => {
+  if (drag) endDrag();
+  if (compact() !== mobile) {
+    mobile = compact();
+    arrange();
+  } else fit();
+});
+try {
+  const cached = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem(LEGACY_KEY));
+  if (cached?.shots?.length) board = upgradeBoard(cached);
+} catch {}
+$('#title').textContent = board.title;
+if (board.shots.length) {
+  board.materials.forEach(mountMaterial);
+  board.shots.forEach(mount);
+  board.upscalers.forEach(mountUpscaler);
+  repaintUpscalers();
+  selected = board.shots[0];
+  const c = board.camera;
+  if (c && c.width === view.clientWidth && c.height === view.clientHeight) {
+    ({ tx, ty, zoom } = c);
+    transform();
+    save();
+  } else if (c && c.width < 690 !== compact()) arrange();
+  else fit();
+} else {
+  add({}, null, false);
+  fit();
+}
+poll();
+setInterval(poll, 2500);

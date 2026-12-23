@@ -1,0 +1,402 @@
+export const $ = (selector) => document.querySelector(selector);
+export const esc = (value) =>
+  String(value).replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+export const icon = (name) =>
+  '<svg class="icon" aria-hidden="true"><use href="/icons.svg#' + name + '"></use></svg>';
+export const methodName = (key) =>
+  ({ turbo8: 'Turbo 8 步', pika6: 'Pika 6 步', turbo4: 'Turbo 4 步（试用）' })[key];
+const fx = { paint: '绘本', cel: '赛璐珞', anime: '动画微动', camera: '运镜', grade: '电影调色' };
+const modal = $('#modal'),
+  body = $('#body');
+let timer;
+export function message(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => (el.hidden = true), 3500);
+}
+export async function api(path, data) {
+  const res = await fetch(
+    path,
+    data === undefined
+      ? {}
+      : {
+          method: 'POST',
+          headers: {
+            'X-Canvas': '1',
+            'Content-Type': data instanceof File ? 'application/octet-stream' : 'application/json',
+          },
+          body: data instanceof File ? data : JSON.stringify(data),
+        },
+  ).catch(() => {
+    throw Error('无法连接本机服务，请双击「启动画布.command」');
+  });
+  const content = await res.json();
+  if (!res.ok) throw Error(content.error || '请求失败');
+  return content;
+}
+export function dialog(title, html) {
+  $('#modal h2').textContent = title;
+  body.innerHTML = html;
+  modal.showModal();
+}
+$('#dismiss').onclick = () => modal.close();
+modal.addEventListener('click', (e) => {
+  if (e.target === modal) {
+    const r = modal.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) modal.close();
+  }
+});
+export function ask(title, info, ok, action, initial) {
+  dialog(
+    title,
+    '<form>' +
+      (initial !== undefined
+        ? '<input aria-label="名称" maxlength="48" value="' + esc(initial) + '">'
+        : '<p class="detail">' + esc(info) + '</p>') +
+      '<button class="primary">' +
+      esc(ok) +
+      '</button></form>',
+  );
+  const input = body.querySelector('input');
+  input?.select();
+  body.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    modal.close();
+    try {
+      await action(input?.value);
+    } catch (err) {
+      message(err.message);
+    }
+  };
+}
+export function choose(title, items) {
+  dialog(
+    title,
+    items
+      .map(
+        ([ico, name, _, desc]) =>
+          '<button class="choice ' +
+          (ico === 'Trash2' ? 'danger' : '') +
+          '">' +
+          icon(ico) +
+          '<div><b>' +
+          esc(name) +
+          '</b>' +
+          (desc ? '<p class="detail">' + esc(desc) + '</p>' : '') +
+          '</div></button>',
+      )
+      .join(''),
+  );
+  body.querySelectorAll('.choice').forEach(
+    (el, i) =>
+      (el.onclick = () => {
+        modal.close();
+        items[i][2]();
+      }),
+  );
+}
+export function examples(onSelect) {
+  const list = [
+    [
+      'Camera',
+      '缓慢推进',
+      '镜头平稳地向主体推进，微风掠过，画面中的细节随风轻轻摆动。保持主体的外观与构图，最后一秒镜头停稳。保留自然环境声。',
+    ],
+    [
+      'Aperture',
+      '人物特写',
+      '固定机位，人物自然眨眼，视线慢慢移向镜头，嘴角微微扬起。发丝轻动，背景保持虚化。只有轻柔的风声，没有对白。',
+    ],
+    [
+      'Film',
+      '风景延时',
+      '远景，薄云从左向右缓缓流过，阳光逐渐穿透云层，远处的光影沿山脊移动。相机保持静止，伴随风声和远处的鸟鸣。',
+    ],
+  ];
+  choose(
+    '选择示例填入提示词',
+    list.map(([ico, name, text]) => [ico, name, () => onSelect(text), text]),
+  );
+}
+const srSizes = { 2: '1728 × 960', 4: '3456 × 1920' };
+export const resolution = (preset) => srSizes[preset?.at(-1)] || '864 × 480';
+export function srFields(preset, mode = 'auto') {
+  const required = mode !== 'auto',
+    inline = mode === 'node';
+  const enabled = preset && preset !== 'off';
+  const scale = enabled ? preset.at(-1) : 'off';
+  const kind = enabled && preset.startsWith('anime') ? 'anime' : 'general';
+  function option(group, key, label, selected) {
+    return `<label><input type="radio" name="${group}" value="${key}" ${key === selected ? 'checked' : ''}><span>${label}</span></label>`;
+  }
+  return `<div class="sr-options">
+    ${inline ? '' : '<b>' + (required ? '从原片生成超分版' : '生成后自动超分') + '</b>'}
+    <div class="sr-line">${required ? '' : option('scale', 'off', '关闭', scale)}
+      ${option('scale', '2', '2× · 1728×960', scale)}${option('scale', '4', '4× · 3456×1920', scale)}</div>
+    <div class="sr-model">
+      <div class="sr-line">${option('srKind', 'general', '通用 / 实拍', kind)}${option('srKind', 'anime', '动漫视频', kind)}</div>
+      ${inline ? '' : '<p class="detail">Real-ESRGAN 逐帧处理，另存带原声的 MP4。4× 版耗时和文件体积更大。</p>'}
+    </div></div>`;
+}
+export function readPreset(data) {
+  return data.get('scale') === 'off' ? 'off' : data.get('srKind') + data.get('scale');
+}
+export function openUpscale(onSubmit) {
+  dialog(
+    '视频超分',
+    '<form>' +
+      srFields('general2', 'manual') +
+      '<p class="detail">仅处理这条原片，无需重新生成镜头。进度和成片见「生成记录」。</p><button class="primary">开始超分</button></form>',
+  );
+  body.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    const preset = readPreset(new FormData(e.target));
+    modal.close();
+    try {
+      await onSubmit(preset);
+    } catch (err) {
+      message(err.message);
+    }
+  };
+}
+export function openSettings(s, onSave) {
+  dialog(
+    '生成参数',
+    '<form><label class="field">采样方案<select name="method">' +
+      (s.mode === 'ref2va' ? ['pika6'] : ['turbo8', 'pika6', 'turbo4'])
+        .map(
+          (m) =>
+            '<option value="' +
+            m +
+            '" ' +
+            (s.method === m ? 'selected' : '') +
+            '>' +
+            methodName(m) +
+            '</option>',
+        )
+        .join('') +
+      '</select></label><label class="field">随机种子<input type="number" min="0" max="4294967295" step="1" name="seed" value="' +
+      (s.seed ?? '') +
+      '" placeholder="留空则每次随机"></label>' +
+      srFields(s.upscale) +
+      '<div>效果 LoRA</div><div class="fx">' +
+      Object.entries(fx)
+        .map(
+          ([key, name]) =>
+            '<label><input type="checkbox" name="fx" value="' +
+            key +
+            '" ' +
+            (s.effects.includes(key) ? 'checked' : '') +
+            '>' +
+            name +
+            '</label>',
+        )
+        .join('') +
+      '</div><p class="detail">本机 MiniMax H3 · 864 × 480 · 24 fps<br>自动合成原声。绘本和赛璐珞只能选一种。</p>' +
+      '<button class="primary">保存参数</button></form>',
+  );
+  body.querySelector('form').onchange = (e) => {
+    const key = e.target.value;
+    if (e.target.checked && ['paint', 'cel'].includes(key))
+      body.querySelector('[value="' + (key === 'paint' ? 'cel' : 'paint') + '"]').checked = false;
+  };
+  body.querySelector('form').onsubmit = (e) => {
+    e.preventDefault();
+    const data = new FormData(e.target);
+    s.seed = data.get('seed') === '' ? null : Number(data.get('seed'));
+    s.effects = data.getAll('fx');
+    s.method = data.get('method');
+    s.upscale = readPreset(data);
+    modal.close();
+    onSave();
+  };
+}
+function lines(rows) {
+  return rows
+    .map(
+      ([left, right]) =>
+        '<div class="row line">' + left + '<div class="spacer"></div>' + esc(right) + '</div>',
+    )
+    .join('');
+}
+export function openStatus(status) {
+  dialog(
+    '本机运行状态',
+    lines([
+      ['推理引擎', 'ComfyUI · MiniMax H3'],
+      ['服务地址', '127.0.0.1:8197'],
+      ['Ref2VA · Pika 6 步', status.refReady ? '文件齐全' : '权重未就绪'],
+      [
+        '超分权重',
+        (status.upscaleModels || []).map((k) => (k === 'anime' ? '动漫' : '通用')).join('、') || '未就绪',
+      ],
+      ['可用空间', status.free !== undefined ? status.free + ' GiB' : '未知'],
+      ['输出格式', 'MP4 · 864 × 480 · 24 fps'],
+    ]) +
+      '<p class="detail">' +
+      esc(
+        status.error ||
+          '本机服务按需启动，每次只处理一个镜头。编码、采样、音频和视频解码完成后，自动合成带原声的 MP4。',
+      ) +
+      '</p>' +
+      '<p class="detail">生成前会核对模型与节点。任务文件保存在画布的 data/jobs 目录。</p>',
+  );
+}
+export function openHelp() {
+  dialog(
+    '使用画布',
+    '<p class="detail">从视频输出的青色圆点拖到空白处，或点「接超分」，即可连接独立超分节点。也可从工具栏新建超分节点，再拖线连接视频输出。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理原片。</p>' +
+      '<p class="detail">镜头「参数」里的自动超分默认关闭。已有视频也可从生成记录点「超分」。原片和原声保留，取帧始终读取原片。</p>' +
+      '<p class="detail">从视频输出的橙色端口拖到下一个镜头，默认使用尾帧。拖到空白处可新建下一幕。点镜头内的「选帧」可固定帧号，上一幕重新生成成功后自动同步，不会自动生成下一幕。</p>' +
+      '<p class="detail">图生视频将取帧作为首帧，其余参考图依次用于后续引导。Ref2VA 会将取帧加在已有图片之后。合计最多 3 张图。</p>' +
+      '<p class="detail">从素材的蓝色端口拖到镜头，或从镜头的绿色端口反向拖到素材。拖蓝点到空白处，或点素材上的「＋镜头」，可新建共享镜头。按 Esc 取消拖线。</p>' +
+      '<p class="detail">替换素材会同步到所有关联镜头。点击连线或镜头中的素材名称可改接、断开或转为独立素材。已提交任务和历史视频不会变化。</p>' +
+      '<p class="detail">上传首帧参考图，写下动作、镜头和声音，点击「生成视频」。参考图会居中裁切，预览即为实际输入。</p>' +
+      '<p class="detail">两张图依次是首帧、尾帧。三张图依次是首帧、中间帧、尾帧。已有两张时，新图会插入中间。</p>' +
+      '<p class="detail">选择「全能参考 Ref2VA」或直接拖入视频。可用 1–3 张图、1 段视频和 1 段音频。点击素材标签明确用途，省略标签会自动关联。参考图保留完整构图。</p>' +
+      '<p class="detail">视频至少 2 秒，最多截取前 15 秒，按 24 fps 转换。视频原声默认关闭，可选用原声或另加音频。32 GB 机器建议先用一张图和一段短视频。</p>' +
+      '<p class="detail">拖动标题可移动节点。双击空白处新建镜头。生成记录保留每次的输入和视频，复用时会带上种子。</p>' +
+      lines([
+        ['选择 / 抓手', 'V / H'],
+        ['平移', '空格 + 拖动'],
+        ['缩放', '滚轮或触控板捏合'],
+        ['适应窗口', 'F'],
+        ['新建镜头', 'N'],
+        ['生成视频', '⌘ / Ctrl + Enter'],
+      ]),
+  );
+}
+
+const stages = {
+  prepare: '准备输入',
+  verify: '核对工作流',
+  execute: '启动 ComfyUI',
+  encode: '编码参考图',
+  sample: '视频采样',
+  audio: '解码原声',
+  decode: '解码视频',
+  mux: '合成音画',
+  upscale: '视频超分',
+};
+export function label(j) {
+  if (j.sourceJob && j.upscaleError) return '超分未完成';
+  if (j.stage === 'upscale' && j.state === 'running')
+    return '视频超分 · ' + (j.upscaleFrames || 0) + ' / ' + j.duration * 24 + ' 帧';
+  if (j.sourceJob && j.state === 'queued') return '等待超分';
+  if (j.state === 'done' && j.upscaleReady) return '超分完成';
+  return {
+    queued: '等待生成',
+    running: stages[j.stage] || '生成中',
+    stopping: '正在停止',
+    cancelled: '已取消',
+    done: '已完成',
+    failed: '生成失败',
+  }[j.state];
+}
+export function progress(j) {
+  const seconds = Math.max(0, Math.round(Date.now() / 1000 - j.started));
+  const elapsed = Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
+  const index = ['encode', 'sample', 'audio', 'decode', 'mux', 'upscale'].indexOf(j.stage);
+  return (
+    '<div class="progress"><strong>' +
+    esc(label(j)) +
+    '</strong>' +
+    (j.state === 'running'
+      ? '<div class="steps">' +
+        (j.upscale ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4])
+          .map((i) => '<i class="' + (i < index ? 'ok' : i === index ? 'now' : '') + '"></i>')
+          .join('') +
+        '</div><p>' +
+        (j.sourceJob ? '原片 · 超分' : '编码 · 采样 · 原声 · 视频 · 合成' + (j.upscale ? ' · 超分' : '')) +
+        '</p><p>已用时 ' +
+        elapsed +
+        '</p>'
+      : '') +
+    (j.error ? '<p class="danger">' + esc(j.error) + '</p>' : '') +
+    '</div>'
+  );
+}
+export function video(j) {
+  const mode = j.upscaleReady ? 'enhanced' : 'video';
+  return (
+    `<div class="preview"><video preload="metadata" controls playsinline src="/${mode}/${j.id}.mp4"></video></div>` +
+    (j.upscaleReady
+      ? `<div class="versions">
+      <button data-version="video" aria-pressed="false">原片</button>
+      <button data-version="enhanced" aria-pressed="true">${resolution(j.upscale)} · ${j.upscale.startsWith('general') ? '通用' : '动漫'}</button>
+      <a download="Frame-${j.id.slice(0, 8)}-${j.upscale}.mp4" href="/enhanced/${j.id}.mp4">${icon('Download')}超分版</a>
+    </div>`
+      : '') +
+    (j.upscaleError ? '<p class="detail danger">' + esc(j.upscaleError) + '</p>' : '')
+  );
+}
+document.addEventListener('click', (e) => {
+  const button = e.target.closest('[data-version]');
+  if (!button) return;
+  const row = button.closest('.versions'),
+    player = row.previousElementSibling.querySelector('video');
+  player.src = player.src.replace(/\/(video|enhanced)\//, '/' + button.dataset.version + '/');
+  row.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b === button));
+});
+function act(j, action, text) {
+  return '<button class="action" data-job="' + j.id + '" data-action="' + action + '">' + text + '</button>';
+}
+export function jobControls(j, onCanvas = false) {
+  if (j.state === 'stopping') return '';
+  if (['running', 'queued'].includes(j.state)) return act(j, 'cancel', '停止');
+  return (
+    act(j, 'reveal', icon('FolderOpen') + '目录') +
+    (j.state === 'done'
+      ? act(j, 'upscale', onCanvas ? '直接超分' : '超分') +
+        '<a class="action" download="Frame-' +
+        j.id.slice(0, 8) +
+        '.mp4" href="/video/' +
+        j.id +
+        '.mp4">' +
+        icon('Download') +
+        (j.upscaleReady ? '原片' : '下载') +
+        '</a>'
+      : '')
+  );
+}
+export function historyRow(j) {
+  const date = new Date(j.created * 1000).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return (
+    '<div class="row">' +
+    esc(label(j)) +
+    '<div class="spacer"></div><time>' +
+    esc(date) +
+    '</time></div>' +
+    (j.state === 'done'
+      ? video(j)
+      : j.state === 'running' && j.stage === 'upscale'
+        ? '<p class="detail">正在增强 · ' + resolution(j.upscale) + '</p>'
+        : '') +
+    '<p>' +
+    esc(j.prompt) +
+    '</p><p class="detail">' +
+    (j.mode === 'ref2va' ? 'Ref2VA · ' : '') +
+    esc(methodName(j.method)) +
+    ' · ' +
+    j.duration +
+    ' 秒 · 种子 ' +
+    j.seed +
+    '</p>' +
+    (j.error ? '<p class="danger">' + esc(j.error) + '</p>' : '') +
+    '<div class="row">' +
+    act(j, 'reuse', icon('Copy') + '复用') +
+    '<span class="spacer"></span>' +
+    jobControls(j) +
+    '</div>'
+  );
+}

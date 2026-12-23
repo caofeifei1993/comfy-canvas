@@ -1,0 +1,411 @@
+"""Bridge between a canvas shot and the existing four-stage MiniMax H3 runner."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess as sp
+import sys
+import threading
+import time
+import uuid
+
+import media
+import ref2va
+import upscale
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+ROOT = Path(__file__).resolve().parent
+FILM = Path.home() / ".codex/skills/h3-film/scripts/film.py"
+SHARED = Path.home() / "ComfyUI-Shared"
+METHODS = ("turbo8", "pika6", "turbo4")
+EFFECTS = ("paint", "cel", "anime", "camera", "grade")
+STAGES = ("encode", "sample", "audio", "decode")
+ACTIVE = ("queued", "running", "stopping")
+ASSET_PATTERN = r"[0-9a-f]{64}"
+JOB_PATTERN = r"[0-9a-f]{32}"
+
+
+def write_json(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def require(ok, error):
+    if not ok:
+        raise ValueError(error)
+
+
+def normalize_image(data, assets, preserve=False):
+    try:
+        with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as source:
+            require(source.width * source.height <= 45_000_000, "图片超过 4500 万像素，请先缩小")
+            image = ImageOps.exif_transpose(source)
+            cropped = image.width * 480 != image.height * 864
+            if preserve:
+                image.thumbnail((1728,1728), Image.Resampling.LANCZOS)
+                frame = image.convert("RGBA")
+            else:
+                frame = ImageOps.fit(image.convert("RGBA"), (864, 480), Image.Resampling.LANCZOS)
+            background = Image.new("RGB", frame.size, (20, 20, 20))
+            background.paste(frame, mask=frame.getchannel("A"))
+            output = io.BytesIO()
+            background.save(output, format="PNG")
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError, SyntaxError) as exc:
+        raise ValueError("图片无法读取，请用 PNG、JPG 或 WebP") from exc
+    png = output.getvalue()
+    key = hashlib.sha256(png).hexdigest()
+    target = assets / (key + ".png")
+    if not target.exists():
+        temp = assets / (uuid.uuid4().hex + ".tmp")
+        temp.write_bytes(png)
+        temp.replace(target)
+    return {"id": key, "cropped": cropped}
+
+
+def make_job(params, assets):
+    require(isinstance(params, dict), "请求格式错误")
+    prompt = params.get("prompt")
+    require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写 1 到 6000 字提示词")
+    mode = params.get("mode", "fl2va")
+    require(mode in ("fl2va", "ref2va"), "生成模式无效")
+    ref_mode = mode == "ref2va"
+    refs = params.get("refs", [])
+    clip, audio = params.get("clip"), params.get("audio")
+    soundtrack = params.get("soundtrack", False)
+    require(isinstance(refs, list) and len(refs) <= 3, "最多 3 张参考图")
+    require(ref_mode or not (clip or audio or soundtrack), "请先切换到 Ref2VA")
+    require(refs or clip or audio, "请至少添加一种参考素材")
+    require(type(soundtrack) is bool and (not soundtrack or (clip and not audio)), "只能选用一条音轨")
+    for key, suffix in [(clip, ".mp4"), (audio, ".wav")]:
+        if key is not None:
+            require(isinstance(key, str) and re.fullmatch(ASSET_PATTERN, key)
+                    and (assets / (key+suffix)).is_file(), "参考视频或音频不存在，请重新上传")
+    if clip:
+        info = media.probe(assets / (clip+".mp4"))
+        has_audio = any(s["codec_type"]=="audio" for s in info["streams"])
+        require(not soundtrack or has_audio, "参考视频没有音轨")
+        video_track = next((s for s in info["streams"] if s["codec_type"]=="video"), {})
+        require(int(video_track.get("nb_frames",0))>=48,"参考视频少于两秒")
+    for key in refs:
+        require(isinstance(key, str) and re.fullmatch(ASSET_PATTERN, key)
+                and (assets / f"{key}.png").is_file(), "参考图不存在，请重新上传")
+    method = params.get("method", "pika6" if ref_mode else "turbo8")
+    require(not ref_mode or method == "pika6", "Ref2VA 使用专用 Pika 6 步加速")
+    duration = params.get("duration", 5)
+    seed = params.get("seed")
+    if seed is None:
+        seed = secrets.randbits(32)
+    effects = params.get("effects", [])
+    require(type(duration) is int and 5 <= duration <= 15, "时长需为 5 到 15 秒的整数")
+    require(type(seed) is int and 0 <= seed < 2**32, "种子需为 0 到 4294967295 的整数")
+    require(method in METHODS, "不支持的采样配置")
+    require(isinstance(effects, list) and all(v in EFFECTS for v in effects)
+            and len(set(effects)) == len(effects)
+            and not {"paint", "cel"}.issubset(effects), "效果组合无效")
+    job = dict(id=uuid.uuid4().hex, created=time.time(), state="queued", prompt=prompt.strip(),
+                mode=mode, clip=clip, audio=audio, soundtrack=soundtrack,
+                method=method, refs=refs, duration=duration, effects=effects, seed=seed)
+    preset = params.get("upscale", "off")
+    if preset != "off":
+        upscale.validate(preset)
+        job["upscale"] = preset
+    if clip:
+        job.update(clipDuration=round(int(video_track["nb_frames"])/24,2),clipHasAudio=has_audio)
+    if ref_mode:
+        ref2va.reference_prompt(job)
+    return job
+
+
+def prepare(folder, job, assets):
+    if job.get("mode") == "ref2va":
+        plan = {key: job[key] for key in ("id","mode","method","refs","clip","audio","soundtrack",
+                                          "prompt","seed","effects","duration")}
+        for _, _, key, ext in ref2va.sources(plan):
+            filename = key+"."+ext
+            shutil.copyfile(assets / filename, folder / filename)
+        write_json(folder / "镜头表.json", plan)
+        return [sys.executable,"-B",str(ROOT/"ref2va.py")], [str(folder)]
+    n = job["duration"] * 24
+    frames = {1: [0], 2: [0, n-1], 3: [0, n//2, n-1]}[len(job["refs"])]
+    guides = []
+    for i, (key, frame) in enumerate(zip(job["refs"], frames)):
+        name = f"guide_{i}.png"
+        src = assets / f"{key}.png"
+        require(hashlib.sha256(src.read_bytes()).hexdigest()==key, "参考图已变化")
+        with Image.open(src) as pic:
+            if pic.size == (864,480):
+                shutil.copyfile(src,folder/name)
+            else:
+                ImageOps.fit(pic, (864,480), Image.Resampling.LANCZOS).save(folder/name)
+        guides.append(dict(frame=frame, show=frame, png=name,
+                           sha256=hashlib.sha256((folder/name).read_bytes()).hexdigest()))
+    shot = dict(id="S01", version="v01", frames=n, crop=[0, 0, 864, 480], guides=guides,
+                prompt=job["prompt"], seed=job["seed"])
+    plan = dict(project_id="Canvas_" + job["id"], method=job["method"], loras=job["effects"],
+                fps=24, target_frames=n, work_size=[864, 480], preview_size=[864, 480],
+                audio="", shots=[shot])
+    path = folder / "镜头表.json"
+    write_json(path, plan)
+    return [sys.executable, "-B", str(FILM)], [str(path), "S01", str(folder / "H3"),
+                                                "--method", job["method"]]
+
+
+def mux(folder, seconds, run):
+    original = folder / "H3/原片"
+    video = original / "base_v001.mp4"
+    probe = ["ffprobe", "-v", "error", "-show_streams", "-of", "json"]
+    streams = json.loads(sp.check_output([*probe, str(video)]))["streams"]
+    stream = next(s for s in streams if s["codec_type"] == "video")
+    codec = ["-c:v", "copy"] if stream["codec_name"] == "h264" and stream["pix_fmt"] == "yuv420p" else [
+        "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p"]
+    dest = folder / "video.mp4"
+    run(["ffmpeg", "-nostdin", "-v", "error", "-n", "-i", str(video), "-i",
+         str(original / "sound.flac"), "-map", "0:v:0", "-map", "1:a:0", *codec,
+         "-af", "apad", "-c:a", "aac", "-b:a", "192k", "-t", str(seconds),
+         "-movflags", "+faststart", str(dest)])
+    result = json.loads(sp.check_output([*probe, str(dest)]))["streams"]
+    require({s["codec_type"] for s in result} == {"video", "audio"} and
+            all(abs(float(s["duration"]) - seconds) < 1/24 for s in result),
+            "合成结果的音画时长不符，原片已保留")
+
+
+def port_busy():
+    with socket.socket() as sock:
+        sock.settimeout(0.3)
+        return sock.connect_ex(("127.0.0.1", 8197)) == 0
+
+
+def weight_progress(data):
+    """Report partial bytes separately from fully installed files."""
+    folder = data / "download"
+    if not folder.is_dir():
+        return None
+    total = sum(size for size, _ in ref2va.WEIGHTS.values())
+    received, temporary = 0, False
+    for rel, (size, _) in ref2va.WEIGHTS.items():
+        installed = SHARED / "models" / rel
+        if installed.is_file() and installed.stat().st_size == size:
+            received += size
+            continue
+        downloaded = 0
+        for path in folder.glob(installed.name+".*"):
+            if not re.fullmatch(r"[.](?:part|[0-9]+(?:[.]tmp)?)", path.name[len(installed.name):]):
+                continue
+            try:
+                downloaded += path.stat().st_size
+                temporary = True
+            except FileNotFoundError:
+                continue
+        received += min(size, downloaded)
+    return int(100*received/total) if temporary else None
+
+
+def preflight(data):
+    for path in [FILM, SHARED, FILM.parents[2]/"h3-comfy/scripts/单镜.py",
+                 Path.home()/"ComfyUI-Installs/ComfyUI/standalone-env/bin/python"]:
+        require(path.exists(), f"找不到 {path}")
+    for tool in ["ffmpeg", "ffprobe"]:
+        require(shutil.which(tool), f"找不到 {tool}")
+    require(min(shutil.disk_usage(p).free for p in [data, SHARED]) > 9*1024**3,
+            "可用空间不足 9 GiB，请释放磁盘空间")
+    require(not port_busy(), "本机 8197 端口已有服务在运行，请等它结束再生成")
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Engine:
+    """One worker for this Mac. Persist submitted snapshots, never replay on restart."""
+
+    def __init__(self, data):
+        self.data = data
+        self.assets = data / "assets"
+        self.jobs = data / "jobs"
+        for path in [self.assets, self.jobs]:
+            path.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.records = {}
+        self.closing = False
+        self.pending = queue.Queue()
+        for path in self.jobs.glob("*/job.json"):
+            job = read_json(path)
+            require(job["id"] == path.parent.name and re.fullmatch(JOB_PATTERN, job["id"]),
+                    "无效任务记录")
+            self.records[job["id"]] = job
+            if job["state"] in ACTIVE:
+                if job.get("stage") == "upscale" and (path.parent / "video.mp4").is_file():
+                    self.change(job, state="done", upscaleError="上次超分中断，已保留原片")
+                else:
+                    self.change(job, state="failed", error="上次服务中断，任务未自动重投。请先查看任务目录。")
+        threading.Thread(target=self.worker, daemon=True, name="H3").start()
+
+    def change(self, job, **changes):
+        with self.lock:
+            job.update(changes)
+            write_json(self.jobs / job["id"] / "job.json", job)
+
+    def stop_when_idle(self):
+        with self.lock:
+            require(not any(j["state"] in ACTIVE for j in self.records.values()),
+                    "还有任务运行或排队，请等生成完成或在画布中停止任务后再关闭。")
+            self.closing = True
+
+    def add(self, params):
+        job = make_job(params, self.assets)
+        if job["mode"] == "ref2va":
+            require(not ref2va.missing_weights(), "Ref2VA 权重尚未就绪，请检查模型下载或文件大小")
+        with self.lock:
+            require(not self.closing, "服务正在关闭")
+            if not any(j["state"] in ACTIVE for j in self.records.values()):
+                preflight(self.data)
+            (self.jobs / job["id"]).mkdir()
+            self.change(job)
+            self.records[job["id"]] = job
+            self.pending.put(job)
+            return job.copy()
+
+    def enhance_existing(self, key, params):
+        require(isinstance(params, dict), "参数无效")
+        preset = params.get("upscale")
+        upscale.validate(preset)
+        with self.lock:
+            require(not self.closing, "服务正在关闭")
+            src = self.records.get(key)
+            require(src and src["state"] == "done", "请先完成视频生成")
+            require(not any(j.get("sourceJob") == key and j["state"] in ACTIVE
+                            for j in self.records.values()), "原片正在超分，请查看生成记录")
+            folder = self.jobs/key
+            require((folder/"video.mp4").is_file(), "找不到原片")
+            require(shutil.disk_usage(folder).free > 2*1024**3, "可用空间不足 2 GiB")
+            job = {k: v for k, v in src.items() if k in (
+                "mode", "refs", "audio", "clip", "clipHasAudio", "clipDuration", "soundtrack",
+                "duration", "method", "effects", "prompt", "seed")}
+            job.update(id=uuid.uuid4().hex, state="queued", created=time.time(), sourceJob=key, upscale=preset)
+            target = self.jobs / job["id"]
+            target.mkdir()
+            shutil.copyfile(folder/"video.mp4", target/"video.mp4")
+            self.change(job)
+            self.records[job["id"]] = job
+            self.pending.put(job)
+            return job.copy()
+
+    def cancel(self, key):
+        with self.lock:
+            job = self.records.get(key)
+            require(job and job["state"] in ACTIVE, "任务已结束")
+            if job["state"] == "queued":
+                self.change(job, state="cancelled", ended=time.time())
+            else:
+                self.change(job, state="stopping")
+            return job.copy()
+
+    def snapshot(self):
+        with self.lock:
+            jobs = sorted((j.copy() for j in self.records.values()), key=lambda j: -j["created"])
+        error = ""
+        if not any(j["state"] in ACTIVE for j in jobs):
+            try:
+                preflight(self.data)
+            except (OSError, ValueError) as exc:
+                error = str(exc)
+        for job in jobs:
+            if job["state"] == "running" and job["stage"] == "execute":
+                logs = self.jobs / job["id"] / "H3/记录"
+                job["stage"] = next((s for s in STAGES if not (logs / f"{s}.成功.json").exists()), "mux")
+            if job["state"] == "running" and job.get("stage") == "upscale":
+                try:
+                    job["upscaleFrames"] = int((self.jobs/job["id"]/"upscale.progress").read_text())
+                except (OSError, ValueError):
+                    pass
+        ready = not ref2va.missing_weights()
+        return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
+                    refProgress=None if ready else weight_progress(self.data),
+                    free=round(shutil.disk_usage(self.data).free / 2**30, 1))
+
+    def invoke(self, job, folder, args):
+        if job["state"] == "stopping":
+            raise Cancelled
+        log = folder / "canvas.log"
+        with log.open("ab") as out:
+            proc = sp.Popen(args, cwd=folder, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT,
+                            start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+            while proc.poll() is None:
+                if job["state"] == "stopping":
+                    # Only signal the group we created for this specific command.
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        proc.wait(timeout=15)
+                    except sp.TimeoutExpired:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait()
+                    except ProcessLookupError:
+                        pass
+                    raise Cancelled
+                time.sleep(0.4)
+        if proc.returncode:
+            raise RuntimeError(log.read_text(errors="replace").strip().split("\n")[-1][-500:] or "本机命令未完成")
+
+    def render(self, job):
+        folder = self.jobs / job["id"]
+        preflight(folder)
+        base, args = prepare(folder, job, self.assets)
+        def run(cmd):
+            self.invoke(job, folder, cmd)
+        run([*base, "打包", *args])
+        self.change(job, stage="verify")
+        run([*base, "核包", *args])
+        self.change(job, stage="execute")
+        run([*base, "执行", *args, "--run"])
+        self.change(job, stage="mux")
+        mux(folder, job["duration"], run)
+
+    def postprocess(self, job):
+        folder = self.jobs/job["id"]
+        with self.lock:
+            if job["state"] == "stopping":
+                raise Cancelled
+            self.change(job, stage="upscale")
+        try:
+            self.invoke(job, folder, [sys.executable, "-B", str(ROOT/"upscale.py"), job["upscale"]])
+            require((folder/"upscaled.mp4").is_file(), "没有生成超分文件")
+            self.change(job, upscaleReady=True)
+        except Cancelled:
+            self.change(job, upscaleError="超分已停止，已保留原片")
+        except Exception as exc:
+            self.change(job, upscaleError="超分未完成，已保留原片。"+str(exc)[-240:])
+        finally:
+            (folder/"upscale.partial.mp4").unlink(missing_ok=True)
+
+    def worker(self):
+        while True:
+            job = self.pending.get()
+            with self.lock:
+                if job["state"] != "queued":
+                    continue
+                self.change(job, state="running", stage="prepare", started=time.time())
+            try:
+                if not job.get("sourceJob"):
+                    self.render(job)
+                if job.get("upscale"):
+                    self.postprocess(job)
+            except Cancelled:
+                self.change(job, state="cancelled", ended=time.time())
+            except Exception as exc:
+                self.change(job, state="failed", error=str(exc)[-600:], ended=time.time())
+            else:
+                self.change(job, state="done", ended=time.time())

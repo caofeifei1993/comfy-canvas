@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <title>Frame · 本地视频画布</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="/mark.svg" alt="" width="34" height="34" />Frame</div>
+      <i class="bar"></i>
+      <button id="rename" title="重命名画布">
+        <span id="title">未命名画布</span><i data-icon="Pencil"></i>
+      </button>
+      <span id="saved"><i data-icon="CloudCheck"></i>已保存至本地</span>
+      <div class="spacer"></div>
+      <button id="status"><b class="led"></b><span>正在连接</span></button>
+      <i class="bar"></i>
+      <button id="history"><i data-icon="History"></i>生成记录<span id="count" hidden></span></button>
+      <button id="help" title="使用帮助" aria-label="使用帮助"><i data-icon="CircleHelp"></i></button>
+    </header>
+    <main id="view" aria-label="无限画布">
+      <div id="world">
+        <svg id="links" width="1" height="1"></svg>
+        <div id="nodes"></div>
+        <svg id="preview-link" aria-hidden="true" width="1" height="1"><path id="live-wire"></path></svg>
+      </div>
+    </main>
+    <nav class="rail surface" aria-label="画布工具">
+      <button id="select" title="选择工具  V" aria-label="选择工具" class="active">
+        <i data-icon="MousePointer2"></i>
+      </button>
+      <button id="hand" title="抓手工具  H" aria-label="抓手工具"><i data-icon="Hand"></i></button>
+      <i class="bar"></i>
+      <button id="add" title="新建镜头  N" aria-label="新建镜头"><i data-icon="Plus"></i></button>
+      <button id="insert" title="添加参考图" aria-label="添加参考图"><i data-icon="ImagePlus"></i></button>
+      <button id="add-upscale" title="新建超分节点" aria-label="新建超分节点">
+        <i data-icon="Upscale"></i>
+      </button>
+      <i class="bar"></i>
+      <button id="arrange" title="自动排列" aria-label="自动排列"><i data-icon="LayoutGrid"></i></button>
+    </nav>
+    <div class="zoom surface">
+      <button id="minus" title="缩小" aria-label="缩小"><i data-icon="Minus"></i></button>
+      <button id="scale" title="重置为 100%">100%</button>
+      <button id="plus" title="放大" aria-label="放大"><i data-icon="Plus"></i></button>
+      <i class="bar"></i>
+      <button id="fit" title="适应窗口  F" aria-label="适应窗口"><i data-icon="Scan"></i></button>
+    </div>
+    <div class="hint">拖动端口连线 <b>·</b> <kbd>空格</kbd> + 拖动平移 <b>·</b> <kbd>F</kbd> 适应窗口</div>
+    <div id="wire-tip" hidden></div>
+    <button class="surface" id="new"><i data-icon="Plus"></i>新建镜头</button>
+    <div id="toast" role="status" hidden></div>
+    <aside id="drawer" hidden>
+      <div class="row">
+        <h2>生成记录</h2>
+        <span class="spacer"></span
+        ><button id="closeDrawer" aria-label="关闭记录"><i data-icon="X"></i></button>
+      </div>
+      <div id="records"></div>
+    </aside>
+    <dialog id="modal">
+      <div class="row">
+        <h2></h2>
+        <div class="spacer"></div>
+        <button id="dismiss" aria-label="关闭"><i data-icon="X"></i></button>
+      </div>
+      <div id="body"></div>
+    </dialog>
+    <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden multiple />
+  </body>
+</html>
