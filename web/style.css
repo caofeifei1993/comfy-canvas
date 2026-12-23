@@ -2135,3 +2135,42 @@ dialog:has(#project-list) {
     width: 26px;
   }
 }
+
+/* Canvas editing controls are separate from generated media history. */
+#edit-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+#edit-history button {
+  width: 32px;
+  height: 32px;
+  color: #dce0e6;
+}
+#edit-history button:disabled {
+  opacity: 0.32;
+  background: none;
+}
+@media (max-width: 850px) {
+  #edit-history {
+    border-left: 0;
+    padding-left: 0;
+  }
+  #edit-history button {
+    width: 28px;
+  }
+  #history .history-label {
+    display: none;
+  }
+}
+@media (max-width: 410px) {
+  header {
+    gap: 5px;
+    padding: 0 9px;
+  }
+  #history {
+    padding: 0 2px;
+  }
+}

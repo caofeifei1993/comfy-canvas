@@ -112,6 +112,33 @@ module.exports = async function localSelection(page, get, project) {
   assert.equal(await $('.ref .source-count').nth(1).innerText(), '2 个镜头');
   assert.ok(await $('#selection-bar').isHidden());
 
+  // Each gesture occupies one step, even across a reload. Restoring a
+  // group includes shared materials, incoming frame edges and linked outputs.
+  const check = async (expected) => {
+    const actual = await snapshot();
+    for (const key of ['shots', 'materials', 'upscalers', 'serial', 'materialSerial', 'upscaleSerial'])
+      assert.deepEqual(actual[key], expected[key], key);
+  };
+  await page.keyboard.press('Control+z');
+  await check(shiftedCopy);
+  assert.equal(await $('.frame-edge').count(), 2);
+  assert.equal(await $('.upscale-edge').count(), 3);
+  await $('#undo').click();
+  await check(copied);
+  await page.keyboard.press('Meta+z');
+  await check(moved);
+  await $('#undo').click();
+  await check(before);
+  await page.keyboard.press('Control+Shift+z');
+  await check(moved);
+  await page.keyboard.press('Control+y');
+  await check(copied);
+  await $('#redo').click();
+  await check(shiftedCopy);
+  await page.keyboard.press('Meta+Shift+z');
+  await check(removed);
+  assert.ok(await $('#redo').isDisabled());
+
   // An external input stays connected to the original. An unselected consumer
   // must not be deleted or left with an edge into a removed shot.
   await pick(2);
@@ -140,7 +167,17 @@ module.exports = async function localSelection(page, get, project) {
   assert.equal(empty.shots[0].prompt, '');
   assert.ok(empty.materials.some((m) => m.id === a.materialId));
   assert.equal(empty.upscalers.length, 0);
+  await $('#undo').click();
+  await check(detached);
+  await $('#undo').click();
+  await check(one);
+  assert.equal(await $('.frame-edge').count(), 2);
+  await $('#redo').click();
+  await check(detached);
+  await $('#redo').click();
+  await check(empty);
   assert.deepEqual(await jobs(), history);
+  console.log('PASS undo/redo group edits, shortcuts, reload, shared links, delete all, preserved jobs');
   console.log(
     'PASS local drag, zoom, rollback, shared input, copy and rewire, outputs, reload, safe deletion and history',
   );

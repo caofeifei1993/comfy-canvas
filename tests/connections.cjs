@@ -122,14 +122,31 @@ const legacy = {
       input = shot(1).locator('.socket');
     await drag(material, input, true);
     assert.notEqual((await board()).shots[0].materialId, (await board()).shots[1].materialId);
+    const separate = await board();
     await drag(material, input);
     const joined = await board();
     assert.equal(joined.shots[0].materialId, joined.shots[1].materialId);
     assert.equal(joined.materials.length, 2, 'Previous nonempty material must remain available');
     assert.equal(await ref(0).locator('.source-count').innerText(), '2 个镜头');
+    await $('#undo').click();
+    assert.deepEqual((await board()).shots, separate.shots);
+    await $('#redo').click();
+    assert.deepEqual((await board()).shots, joined.shots);
+    await shot(0).locator('[data-do=menu]').click();
+    await page.getByText('复制镜头', { exact: true }).click();
+    const clone = await board();
+    assert.equal(clone.shots.length, 3);
+    assert.equal(clone.materials.length, 3);
+    await $('#undo').click();
+    assert.deepEqual((await board()).materials, joined.materials);
+    assert.deepEqual((await board()).shots, joined.shots);
+    await $('#redo').click();
+    assert.deepEqual(await board(), clone);
+    await $('#undo').click();
     await shot(1).locator('textarea').fill('抬眼微笑');
     await shot(1).locator('select').selectOption('8');
     await ref(0).locator('[data-media="0"]').click();
+    const initialRefs = await payloads();
     await replace(ref(0), 'first');
     const shared = await payloads();
     assert.deepEqual(
@@ -145,6 +162,12 @@ const legacy = {
     assert.equal(await $('.source-chip img[src$="1.png"]').count(), 2);
     await replace(ref(0), 'reject');
     assert.deepEqual(await payloads(), shared, 'Failed upload must leave every shot unchanged');
+    const uploads = id;
+    await $('#undo').click();
+    assert.deepEqual(await payloads(), initialRefs);
+    await $('#redo').click();
+    assert.deepEqual(await payloads(), shared);
+    assert.equal(id, uploads, 'Redo must reuse the stored asset');
     await page.reload();
     assert.deepEqual(await payloads(), shared);
     await drag(input, ref(1).locator('.preview'));
@@ -153,6 +176,10 @@ const legacy = {
     await page.getByText('断开连接', { exact: true }).click();
     assert.equal(await $('.edge').count(), 1);
     assert.equal(await shot(1).locator('[data-do=generate]').isDisabled(), true);
+    await $('#undo').click();
+    assert.equal(await $('.edge').count(), 2);
+    await $('#redo').click();
+    assert.equal(await $('.edge').count(), 1);
     await page.reload();
     assert.equal((await board()).shots[1].materialId, null);
     await drag(input, material);
@@ -169,7 +196,21 @@ const legacy = {
     await page.evaluate(() => localStorage.clear());
     await page.reload();
     await shot(0).locator('[data-do=ref2va]').click();
-    await shot(0).locator('textarea').fill('窗边，人物轻轻转头。');
+    const prompt = shot(0).locator('textarea');
+    await prompt.pressSequentially('abc');
+    const nativeUndo = () => prompt.evaluate((field) =>
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })),
+    );
+    assert.ok(await nativeUndo(), 'Text editing keeps native shortcuts');
+    await $('#undo').click();
+    assert.equal(await prompt.inputValue(), '');
+    await $('#redo').click();
+    assert.equal(await prompt.inputValue(), 'abc');
+    await $('#undo').click();
+    await $('#fit').click();
+    assert.ok(await $('#redo').isEnabled());
+    await prompt.fill('窗边，人物轻轻转头。');
+    assert.ok(await $('#redo').isDisabled(), 'A new edit invalidates redo');
     const choose = page.waitForEvent('filechooser');
     await $('.drop').click();
     await (await choose).setFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('new') });
@@ -195,7 +236,13 @@ const legacy = {
     await $('[data-soundtrack]').check();
     assert.equal(await $('.bindings [data-insert="<Audio 1>"]').count(), 2);
     assert.ok((await payloads()).every((p) => p.clip && p.soundtrack));
+    const soundtrack = await payloads();
     await mockMedia('audio');
+    const narrated = await payloads();
+    await $('#undo').click();
+    assert.deepEqual(await payloads(), soundtrack);
+    await $('#redo').click();
+    assert.deepEqual(await payloads(), narrated);
     assert.ok((await payloads()).every((p) => p.audio && p.clip && !p.soundtrack));
     await shot(1).locator('[data-do=fl2va]').click();
     const mixed = await payloads();
@@ -236,7 +283,12 @@ const legacy = {
     await page.mouse.down();
     await page.mouse.move(start.x - 30, start.y + 24, { steps: 3 });
     await page.mouse.up();
-    assert.notEqual(await $('.edge .wire').first().getAttribute('d'), before);
+    const after = await $('.edge .wire').first().getAttribute('d');
+    assert.notEqual(after, before);
+    await $('#undo').click();
+    assert.equal(await $('.edge .wire').first().getAttribute('d'), before);
+    await $('#redo').click();
+    assert.equal(await $('.edge .wire').first().getAttribute('d'), after);
     await page.reload();
     assert.equal(await $('.edge').count(), 4);
     await shot(0).locator('[data-do=menu]').click();
@@ -244,6 +296,10 @@ const legacy = {
     await $('#body .primary').click();
     assert.equal(await $('.edge').count(), 3);
     assert.equal(await $('.ref').count(), 1);
+    await $('#undo').click();
+    assert.equal(await $('.edge').count(), 4);
+    await $('#redo').click();
+    assert.equal(await $('.edge').count(), 3);
     await replace(ref(0), 'again');
     assert.ok((await payloads()).every((p) => p.refs[0] === String(id).padStart(64, '0')));
     await ref(0).locator('[data-do=remove]').click();
@@ -258,6 +314,11 @@ const legacy = {
     assert.equal(await $('.edge').count(), 2);
     await drag(material, shot(0).locator('.socket'));
     assert.equal(await $('.edge').count(), 3);
+    await $('#undo').click();
+    assert.equal(await $('.edge').count(), 2);
+    await $('#redo').click();
+    assert.equal(await $('.edge').count(), 3);
+    assert.ok(await $('header').evaluate((el) => el.scrollWidth <= el.clientWidth));
     assert.deepEqual(errors, []);
     console.log(
       'PASS blank drop, shared branch, zoom, link menu, node movement, deletion, narrow layout. No job requests.',

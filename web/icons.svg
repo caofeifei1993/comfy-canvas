@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="Undo" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h11a7 7 0 0 1 7 7v1"/></symbol>
+<symbol id="Redo" viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m6-6H10a7 7 0 0 0-7 7v1"/></symbol>
 <symbol id="Upscale" viewBox="0 0 24 24"><path d="M4 12V5a1 1 0 0 1 1-1h6m4 0h5v5m-8 3 8-8m0 9v6a1 1 0 0 1-1 1h-6"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></symbol>
 <symbol id="MousePointer2" viewBox="0 0 24 24"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"/></symbol>
 <symbol id="Marquee" viewBox="0 0 24 24"><path d="M3 7V4a1 1 0 0 1 1-1h3m4 0h2m4 0h3a1 1 0 0 1 1 1v3m0 4v2M3 11v2m0 4v3a1 1 0 0 0 1 1h3m4 0h2"/><path d="m12 12 9 3-4 2-2 4z"/></symbol>

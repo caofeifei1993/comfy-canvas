@@ -1,3 +1,4 @@
+import { rememberImport } from './edits.js';
 import { $, api, dialog, esc, icon, message, scopeProject } from './ui.js';
 
 const RECENT = 'frame-last-project';
@@ -326,12 +327,14 @@ export function bindProjects(workspace, board, busy) {
         event.preventDefault();
         run(async () => {
           const target = targets.find((item) => item.id === select.value);
+          const previous = target?.shots ? await api(route(target.id)) : null;
           const result = await api(url, {
             ...payload,
             ...(target
               ? { target: target.id, targetRevision: target.revision }
               : { name: input.value.trim() }),
           });
+          if (previous && previous.revision === target.revision) rememberImport(previous, result.revision);
           dialog(
             '复制完成',
             `<div id="project-form">

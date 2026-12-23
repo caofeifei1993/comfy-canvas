@@ -146,8 +146,19 @@ const a = 'a'.repeat(32),
     await start(1).click();
     await up(1).locator('.up-progress [data-action=cancel]').waitFor();
     assert.deepEqual(requests, [{ upscale: 'anime4' }, { upscale: 'general2' }]);
+    // The last edit wired the second upscaler. Its queued job must stay
+    // attached until completion, then redo should reuse the existing result.
+    const queued = (await state()).upscalers[1];
+    await $('#undo').click();
+    assert.deepEqual((await state()).upscalers[1], queued);
+    assert.ok(await $('#redo').isDisabled());
     Object.assign(child, { state: 'done', upscaleReady: true });
     await up(1).locator('.up-complete').waitFor();
+    await $('#undo').click();
+    assert.equal((await state()).upscalers[1].source, null);
+    await $('#redo').click();
+    assert.deepEqual((await state()).upscalers[1], queued);
+    assert.equal(requests.length, 2);
     await $('#arrange').click();
     await capture('upscale-done');
     assert.equal(await up(1).locator('video').getAttribute('src'), '/enhanced/' + c + '.mp4');
@@ -172,9 +183,15 @@ const a = 'a'.repeat(32),
     assert.match(await up(1).innerText(), /原片已变更/);
     assert.equal(await up(1).locator('video').count(), 0);
     assert.equal(requests.length, 2);
+    const previousSource = (await state()).upscalers[1];
     await drag(srPort(1), up(1));
     assert.equal(await up(1).locator('video').count(), 0);
     assert.equal((await state()).upscalers[1].job, null);
+    await $('#undo').click();
+    assert.deepEqual((await state()).upscalers[1], previousSource);
+    await $('#redo').click();
+    assert.equal((await state()).upscalers[1].job, null);
+    assert.equal(requests.length, 2);
     await up(1).locator('[data-do=up-remove]').click();
     await $('#body .primary').click();
     assert.equal(await $('.upscale').count(), 1);

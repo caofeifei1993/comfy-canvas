@@ -103,6 +103,8 @@ const legacy = {
     await $('[data-create]').click();
     await confirm('新项目');
     await loaded('新项目');
+    assert.ok(await $('#undo').isDisabled());
+    assert.ok(await $('#redo').isDisabled());
     const next = id();
     assert.notEqual(next, original);
     assert.equal(await $('textarea').inputValue(), '');
@@ -115,6 +117,10 @@ const legacy = {
     await open();
     await row('旧画布').locator('.project-open').click();
     await loaded('旧画布');
+    assert.equal(await $('textarea').first().inputValue(), '立即切换前的修改');
+    await $('#undo').click();
+    assert.equal(await $('textarea').first().inputValue(), '镜头 0');
+    await $('#redo').click();
     assert.equal(await $('textarea').first().inputValue(), '立即切换前的修改');
     await open();
     await row('旧画布').locator('[data-project-action=copy]').click();
@@ -197,6 +203,16 @@ const legacy = {
     const records = (await get('/p/' + next + '/api/status')).jobs;
     assert.equal(records.length, 2);
     assert.equal(records.find((item) => item.id === upscale).sourceJob, job);
+    assert.match(await $('#undo').getAttribute('title'), /跨项目复制/);
+    await $('#undo').click();
+    assert.equal(await $('.gen').count(), 1);
+    assert.equal(await $('.gen textarea').inputValue(), '第二个项目独有');
+    assert.deepEqual((await get('/p/' + next + '/api/status')).jobs, records);
+    await $('#redo').click();
+    assert.equal(await $('.gen').count(), 3);
+    assert.equal(await $('.frame-edge').count(), 1);
+    assert.equal(await $('.upscale-edge').count(), 1);
+    assert.deepEqual(await get('/api/projects/' + original), before);
     for (const [selector, media] of [
       ['.result video', 'video/' + job],
       ['.upscale video', 'enhanced/' + upscale],

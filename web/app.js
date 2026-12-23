@@ -1,3 +1,4 @@
+import { editHistory } from './edits.js';
 import { openWorkspace, bindProjects } from './projects.js';
 import { shotSelection, shotGroup, duplicateGroup } from './selection.js';
 import { frameLinks } from './frames.js';
@@ -73,7 +74,7 @@ const bounds = () => view.getBoundingClientRect();
 let jobs = {},
   status = { error: '正在连接本机服务', jobs: [] };
 const cached = workspace ? workspace.project.board : legacyBoard();
-let board = upgradeBoard(cached?.shots?.length ? cached : { title: '未命名画布', shots: [], serial: 0 });
+const board = upgradeBoard(cached?.shots?.length ? cached : { title: '未命名画布', shots: [], serial: 0 });
 let tx = 0,
   ty = 0,
   zoom = 1,
@@ -128,10 +129,12 @@ for (const el of document.querySelectorAll('[data-icon]')) el.outerHTML = icon(e
 // Visiting from another browser must not claim the old project's empty draft
 // before the browser that owns the legacy board has had a chance to import it.
 let initializing = true;
-function save() {
+let edits;
+function save(kind) {
   if (initializing && workspace?.original && !cached) return;
   try {
     board.camera = { tx, ty, zoom, width: view.clientWidth, height: view.clientHeight };
+    edits?.capture(kind);
     if (workspace) workspace.save(board);
     else localStorage.setItem(KEY, JSON.stringify(board));
   } catch {
@@ -570,11 +573,10 @@ async function startUpscaler(u) {
   if (upLocked(u) || !s || sending.has(s.id) || jobs[s.job]?.state !== 'done') return;
   const key = s.job;
   sending.add(u.id);
-  u.job = null;
   try {
     const job = await submitUpscale(key, u.preset);
     u.job = job.id;
-    save();
+    save('sync');
     poll();
   } catch (err) {
     message(err.message);
@@ -835,8 +837,9 @@ function mount(s, redraw = true) {
     checkBindings(s);
     if (wasHidden !== g.querySelector('.binding-warning').hidden) connect();
     g.querySelector('.chars').textContent = s.prompt.length + ' / 6000';
-    save();
+    save('prompt:' + s.id);
   };
+  field.onblur = () => edits?.endTyping();
   g.querySelector('.chars').textContent = s.prompt.length + ' / 6000';
   settingsRow(s);
   updateShot(s);
@@ -986,6 +989,7 @@ function duplicateSelection(shots) {
     ...copies.shots.flatMap((s) => Object.values(panels.get(s.id))),
     ...copies.upscalers.map((u) => upscalers.get(u.id)),
   ]);
+  edits.capture('copy');
   message('已复制 ' + shots.length + ' 个镜头，可拖动副本调整位置');
 }
 
@@ -1152,7 +1156,11 @@ async function importImages(m, files, mode = 'add', frame = m.frame) {
     el.classList.remove('uploading');
   }
 }
-$('#file').onchange = (e) => importImages(upload.s, [...e.target.files], upload.mode, upload.frame);
+$('#file').onchange = (e) => {
+  if (upload && board.materials.includes(upload.s)) {
+    importImages(upload.s, [...e.target.files], upload.mode, upload.frame);
+  }
+};
 function shotFrom(el) {
   const id = el.closest('.node')?.dataset.shot;
   return id && board.shots.find((s) => s.id === id);
@@ -1293,7 +1301,10 @@ function shotMenu(s) {
     [
       'Copy',
       '复制镜头',
-      () => add({ ...s, ...(combinedMedia(s, materialOf(s)) || {}), mode: s.mode }),
+      () => {
+        add({ ...s, ...(combinedMedia(s, materialOf(s)) || {}), mode: s.mode });
+        edits.capture('copy');
+      },
       '复制一份独立素材和当前参数',
     ],
     ...(workspace
@@ -1332,7 +1343,7 @@ function mediaAction(m, button) {
     m.viewMedia = item.type;
     if (item.index !== undefined) m.frame = item.index;
     refs(m);
-    save();
+    save('sync');
     return;
   }
   switch (button.dataset.do) {
@@ -1771,9 +1782,9 @@ view.addEventListener('pointermove', (e) => {
     if (Math.hypot(dx, dy) > 4) drag.moved = true;
     if (drag.moved) previewWire(e);
   } else if (drag.pos) {
-    drag.pos.x = drag.startX + dx / zoom;
-    drag.pos.y = drag.startY + dy / zoom;
-    move(drag.el, drag.pos);
+    // Do not expose an intermediate position to an unrelated asynchronous save.
+    drag.preview = { x: drag.startX + dx / zoom, y: drag.startY + dy / zoom };
+    move(drag.el, drag.preview);
     connect();
   } else {
     tx = drag.startX + dx;
@@ -1789,6 +1800,15 @@ function endDrag(e) {
   drag = null;
   view.classList.remove('moving', 'wiring', 'selecting');
   if (prev.selection) return prev.selection.end(e);
+  if (prev.pos) {
+    if (e?.type === 'pointerup' && prev.preview) {
+      Object.assign(prev.pos, prev.preview);
+      save();
+    }
+    move(prev.el, prev.pos);
+    connect();
+    return;
+  }
   if (!prev.wire) return save();
   prev.target?.classList.remove('wire-target');
   $('#live-wire').removeAttribute('d');
@@ -1834,6 +1854,14 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.target.closest('textarea,input,select,video,audio,[contenteditable=true]') || e.altKey) return;
+  if (e.metaKey || e.ctrlKey) {
+    const key = e.key.toLowerCase();
+    if (key === 'z' || (key === 'y' && !e.shiftKey)) {
+      e.preventDefault();
+      edits.travel(key === 'y' || e.shiftKey);
+      return;
+    }
+  }
   if (selection?.size) {
     const duplicate = (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'd';
     const remove = !e.metaKey && !e.ctrlKey && (e.key === 'Delete' || e.key === 'Backspace');
@@ -1892,12 +1920,64 @@ if (workspace) {
   bindProjects(workspace, board, () => pendingImages.size || sending.size || submittingUpscale.size);
 }
 $('#title').textContent = board.title;
-if (board.shots.length) {
+function mountGraph() {
   board.materials.forEach(mountMaterial);
   for (const s of board.shots) mount(s, false);
   board.upscalers.forEach(mountUpscaler);
   repaintUpscalers();
   connect();
+}
+
+function renderEdit() {
+  const selectedId = selected?.id;
+  const group = board.shots.filter((s) => selection?.has(s.id));
+  const keepBox = boxing && group.length;
+  clearSelection();
+  upload = null;
+  nodes.replaceChildren();
+  panels.clear();
+  materials.clear();
+  upscalers.clear();
+  mountGraph();
+  selected = [...board.shots, ...board.materials, ...board.upscalers].find((item) => item.id === selectedId) || board.shots[0];
+  if (keepBox) mode(false, true);
+  if (group.length) selection.replace(group);
+  const c = board.camera;
+  if (c && c.width === view.clientWidth && c.height === view.clientHeight) {
+    ({ tx, ty, zoom } = c);
+    transform();
+    save();
+  } else fit();
+  board.shots.forEach(frames.watch);
+}
+
+function canRestore(next) {
+  if (drag || $('#modal').open) return false;
+  if (pendingImages.size || sending.size || submittingUpscale.size) {
+    message('正在处理素材或提交任务，请稍后再试');
+    return false;
+  }
+  const retained = new Map([...next.shots, ...next.upscalers].map((node) => [node.id, node.job]));
+  if ([...board.shots, ...board.upscalers].some((node) => active(jobs[node.job]) && retained.get(node.id) !== node.job)) {
+    message('该操作会移除正在处理的任务，请等任务结束后再试');
+    return false;
+  }
+  return true;
+}
+
+function historyButtons(undo, redo) {
+  for (const [id, label, key, action] of [
+    ['#undo', '撤销', '⌘ / Ctrl + Z', undo],
+    ['#redo', '重做', '⌘ / Ctrl + Shift + Z', redo],
+  ]) {
+    const button = $(id);
+    button.disabled = !action;
+    button.title = label + (action ? ' · ' + action : '') + '  ' + key;
+  }
+}
+
+if (board.shots.length) {
+  mountGraph();
   selected = board.shots[0];
   const c = board.camera;
   if (c && c.width === view.clientWidth && c.height === view.clientHeight) {
@@ -1911,6 +1991,9 @@ if (board.shots.length) {
   fit();
 }
 initializing = false;
+edits = editHistory(board, workspace?.project, { render: renderEdit, buttons: historyButtons, allowed: canRestore });
+$('#undo').onclick = () => edits.travel(false);
+$('#redo').onclick = () => edits.travel(true);
 poll().then(() => {
   const start = board.shots.findIndex((s) => s.id === workspace?.focus);
   if (start < 0) return;

@@ -18,11 +18,15 @@
       <button id="rename" title="重命名项目">
         <span id="title">未命名画布</span><i data-icon="Pencil"></i>
       </button>
+      <div id="edit-history" role="group" aria-label="画布编辑历史">
+        <button id="undo" aria-label="撤销" aria-keyshortcuts="Meta+Z Control+Z" disabled><i data-icon="Undo"></i></button>
+        <button id="redo" aria-label="重做" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z Control+Y" disabled><i data-icon="Redo"></i></button>
+      </div>
       <button id="saved"><i data-icon="CloudCheck"></i>已保存至本地</button>
       <div class="spacer"></div>
       <button id="status" title="环境检测与模型下载"><b class="led"></b><span>正在连接</span><i class="setup-label">环境与模型</i></button>
       <i class="bar"></i>
-      <button id="history"><i data-icon="History"></i>生成记录<span id="count" hidden></span></button>
+      <button id="history" title="生成记录" aria-label="生成记录"><i data-icon="History"></i><span class="history-label">生成记录</span><span id="count" hidden></span></button>
       <button id="help" title="使用帮助" aria-label="使用帮助"><i data-icon="CircleHelp"></i></button>
     </header>
     <main id="view" aria-label="无限画布">
