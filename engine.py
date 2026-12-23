@@ -201,20 +201,45 @@ class Cancelled(Exception):
     pass
 
 
-class Engine:
-    """One worker for this Mac. Persist submitted snapshots, never replay on restart."""
+class Scheduler:
+    """All projects share one FIFO worker, one download manager and one device."""
 
-    def __init__(self, data):
+    def __init__(self, *, start=True):
+        self.lock = threading.RLock()
+        self.engines = set()
+        self.pending = queue.Queue()
+        self.transfers = Transfers()
+        self.closing = False
+        if start:
+            threading.Thread(target=self.worker, daemon=True, name="H3").start()
+
+    def busy(self):
+        with self.lock:
+            return any(engine.busy() for engine in self.engines)
+
+    def worker(self):
+        while True:
+            engine, job = self.pending.get()
+            try:
+                engine.process_job(job)
+            finally:
+                self.pending.task_done()
+                del engine, job
+
+
+class Engine:
+    """A project's media, jobs and execution context never follow the active browser tab."""
+
+    def __init__(self, data, scheduler=None):
         self.data = data
         self.assets = data / "assets"
         self.jobs = data / "jobs"
         for path in [self.assets, self.jobs]:
             path.mkdir(parents=True, exist_ok=True)
-        self.lock = threading.RLock()
+        self.scheduler = scheduler or Scheduler()
+        self.lock = self.scheduler.lock
+        self.transfers = self.scheduler.transfers
         self.records = {}
-        self.closing = False
-        self.transfers = Transfers()
-        self.pending = queue.Queue()
         for path in self.jobs.glob("*/job.json"):
             job = read_json(path)
             require(job["id"] == path.parent.name and re.fullmatch(JOB_PATTERN, job["id"]),
@@ -225,7 +250,12 @@ class Engine:
                     self.change(job, state="done", upscaleError="上次超分中断，已保留原片")
                 else:
                     self.change(job, state="failed", error="上次服务中断，任务未自动重投。请先查看任务目录。")
-        threading.Thread(target=self.worker, daemon=True, name="H3").start()
+        with self.lock:
+            self.scheduler.engines.add(self)
+
+    def busy(self):
+        with self.lock:
+            return any(j["state"] in ACTIVE for j in self.records.values())
 
     def change(self, job, **changes):
         with self.lock:
@@ -234,27 +264,27 @@ class Engine:
 
     def start_download(self, group):
         with self.lock:
-            require(not self.closing, "服务正在关闭")
-            require(not any(j["state"] in ACTIVE for j in self.records.values()), "请等待当前任务结束再下载")
+            require(not self.scheduler.closing, "服务正在关闭")
+            require(not self.scheduler.busy(), "请等待当前任务结束再下载")
             return self.transfers.start(group)
 
     def stop_when_idle(self):
         with self.lock:
             require(self.transfers.status["state"] != "running", "请先在「环境与模型」停止下载")
-            require(not any(j["state"] in ACTIVE for j in self.records.values()),
+            require(not self.scheduler.busy(),
                     "还有任务运行或排队，请等生成完成或在画布中停止任务后再关闭。")
-            self.closing = True
+            self.scheduler.closing = True
 
     def add(self, params):
         job = make_job(params, self.assets)
         with self.lock:
-            require(not self.closing, "服务正在关闭")
+            require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
-            preflight(self.data, job, queued=any(j["state"] in ACTIVE for j in self.records.values()))
+            preflight(self.data, job, queued=self.scheduler.busy())
             (self.jobs / job["id"]).mkdir()
             self.change(job)
             self.records[job["id"]] = job
-            self.pending.put(job)
+            self.scheduler.pending.put((self, job))
             return job.copy()
 
     def enhance_existing(self, key, params):
@@ -262,7 +292,7 @@ class Engine:
         preset = params.get("upscale")
         upscale.validate(preset)
         with self.lock:
-            require(not self.closing, "服务正在关闭")
+            require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
             src = self.records.get(key)
             require(src and src["state"] == "done", "请先完成视频生成")
@@ -280,7 +310,7 @@ class Engine:
             shutil.copyfile(folder/"video.mp4", target/"video.mp4")
             self.change(job)
             self.records[job["id"]] = job
-            self.pending.put(job)
+            self.scheduler.pending.put((self, job))
             return job.copy()
 
     def cancel(self, key):
@@ -297,7 +327,8 @@ class Engine:
         with self.lock:
             jobs = sorted((j.copy() for j in self.records.values()), key=lambda j: -j["created"])
         error = ""
-        if not any(j["state"] in ACTIVE for j in jobs):
+        busy = self.scheduler.busy()
+        if not busy:
             try:
                 preflight(self.data)
             except (OSError, ValueError) as exc:
@@ -319,6 +350,7 @@ class Engine:
             progress = round(transfer["received"] * 100 / transfer["total"], 1)
         return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
                     refProgress=progress, downloading=downloading,
+                    busyElsewhere=busy and not any(j["state"] in ACTIVE for j in jobs),
                     free=round(shutil.disk_usage(self.data).free / 2**30, 1))
 
     def invoke(self, job, folder, args):
@@ -375,21 +407,19 @@ class Engine:
         finally:
             (folder/"upscale.partial.mp4").unlink(missing_ok=True)
 
-    def worker(self):
-        while True:
-            job = self.pending.get()
-            with self.lock:
-                if job["state"] != "queued":
-                    continue
-                self.change(job, state="running", stage="prepare", started=time.time())
-            try:
-                if not job.get("sourceJob"):
-                    self.render(job)
-                if job.get("upscale"):
-                    self.postprocess(job)
-            except Cancelled:
-                self.change(job, state="cancelled", ended=time.time())
-            except Exception as exc:
-                self.change(job, state="failed", error=str(exc)[-600:], ended=time.time())
-            else:
-                self.change(job, state="done", ended=time.time())
+    def process_job(self, job):
+        with self.lock:
+            if job["state"] != "queued":
+                return
+            self.change(job, state="running", stage="prepare", started=time.time())
+        try:
+            if not job.get("sourceJob"):
+                self.render(job)
+            if job.get("upscale"):
+                self.postprocess(job)
+        except Cancelled:
+            self.change(job, state="cancelled", ended=time.time())
+        except Exception as exc:
+            self.change(job, state="failed", error=str(exc)[-600:], ended=time.time())
+        else:
+            self.change(job, state="done", ended=time.time())

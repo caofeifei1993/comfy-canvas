@@ -19,9 +19,16 @@ export function message(text) {
   clearTimeout(timer);
   timer = setTimeout(() => (el.hidden = true), 3500);
 }
-export async function api(path, data) {
+let prefix = '';
+export function scopeProject(id) {
+  if (prefix || !/^[0-9a-f]{32}$/.test(id)) throw Error('项目编号无效');
+  prefix = '/p/' + id;
+}
+export const projectUrl = (path) => prefix + path;
+export async function api(path, data, options = {}) {
+  const payload = data instanceof File ? data : JSON.stringify(data);
   const res = await fetch(
-    path,
+    path.startsWith('/api/projects') ? path : projectUrl(path),
     data === undefined
       ? {}
       : {
@@ -30,13 +37,14 @@ export async function api(path, data) {
             'X-Canvas': '1',
             'Content-Type': data instanceof File ? 'application/octet-stream' : 'application/json',
           },
-          body: data instanceof File ? data : JSON.stringify(data),
+          body: payload,
+          keepalive: !!options.keepalive && new Blob([payload]).size < 60000,
         },
   ).catch(() => {
     throw Error('无法连接本机服务，请双击「启动画布.command」');
   });
   const content = await res.json();
-  if (!res.ok) throw Error(content.error || '请求失败');
+  if (!res.ok) throw Object.assign(Error(content.error || '请求失败'), { status: res.status });
   return content;
 }
 export function dialog(title, html) {
@@ -46,7 +54,7 @@ export function dialog(title, html) {
 }
 $('#dismiss').onclick = () => modal.close();
 modal.addEventListener('click', (e) => {
-  if (e.target === modal) {
+  if (e.target === modal && !body.inert) {
     const r = modal.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) modal.close();
   }
@@ -343,6 +351,7 @@ export function openStatus() {
 export function openHelp() {
   dialog(
     '使用画布',
+    '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、素材和生成记录，删除后可在回收站恢复。</p>' +
     '<p class="detail">从视频输出的青色圆点拖到空白处，或点「接超分」，即可连接独立超分节点。也可从工具栏新建超分节点，再拖线连接视频输出。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理原片。</p>' +
       '<p class="detail">镜头「参数」里的自动超分默认关闭。已有视频也可从生成记录点「超分」。原片和原声保留，取帧始终读取原片。</p>' +
       '<p class="detail">从视频输出的橙色端口拖到下一个镜头，默认使用尾帧。拖到空白处可新建下一幕。点镜头内的「选帧」可固定帧号，上一幕重新生成成功后自动同步，不会自动生成下一幕。</p>' +
@@ -417,12 +426,12 @@ export function progress(j) {
 export function video(j) {
   const mode = j.upscaleReady ? 'enhanced' : 'video';
   return (
-    `<div class="preview"><video preload="metadata" controls playsinline src="/${mode}/${j.id}.mp4"></video></div>` +
+    `<div class="preview"><video preload="metadata" controls playsinline src="${projectUrl('/' + mode + '/' + j.id + '.mp4')}"></video></div>` +
     (j.upscaleReady
       ? `<div class="versions">
       <button data-version="video" aria-pressed="false">原片</button>
       <button data-version="enhanced" aria-pressed="true">${resolution(j.upscale)} · ${j.upscale.startsWith('general') ? '通用' : '动漫'}</button>
-      <a download="Frame-${j.id.slice(0, 8)}-${j.upscale}.mp4" href="/enhanced/${j.id}.mp4">${icon('Download')}超分版</a>
+      <a download="Frame-${j.id.slice(0, 8)}-${j.upscale}.mp4" href="${projectUrl('/enhanced/' + j.id + '.mp4')}">${icon('Download')}超分版</a>
     </div>`
       : '') +
     (j.upscaleError ? '<p class="detail danger">' + esc(j.upscaleError) + '</p>' : '')
@@ -448,9 +457,9 @@ export function jobControls(j, onCanvas = false) {
       ? act(j, 'upscale', onCanvas ? '直接超分' : '超分') +
         '<a class="action" download="Frame-' +
         j.id.slice(0, 8) +
-        '.mp4" href="/video/' +
-        j.id +
-        '.mp4">' +
+        '.mp4" href="' +
+        projectUrl('/video/' + j.id + '.mp4') +
+        '">' +
         icon('Download') +
         (j.upscaleReady ? '原片' : '下载') +
         '</a>'

@@ -20,7 +20,8 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 import media
 from h3 import diagnostics
-from engine import Engine, ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
+from engine import ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
+from projects import Projects, Conflict, ID, MAX_BOARD, ORIGINAL
 
 WEB = ROOT / "web"
 DATA = ROOT / "data"
@@ -95,19 +96,56 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 start += len(data)
 
-    def output_path(self, job_id):
-        engine = self.server.engine
+    def output_path(self, engine, job_id):
         require(engine.records.get(job_id, {}).get("state") == "done", "请先完成上一幕的视频生成")
         path = engine.jobs / job_id / "video.mp4"
         require(path.is_file(), "找不到上一幕的成片")
         return path
 
+    def project_api(self, projects, path):
+        if self.command in ("GET", "HEAD"):
+            if path in ("/api/projects", "/api/status"):
+                return self.reply(projects.listing())
+            if match := re.fullmatch(f"/api/projects/({ID})", path):
+                return self.reply(projects.get(match[1]))
+        else:
+            n = int(self.headers.get("Content-Length", "0"))
+            require(0 < n <= MAX_BOARD, "项目数据过大，单次上限 12 MiB")
+            data = json.loads(self.rfile.read(n))
+            require(isinstance(data, dict), "项目参数无效")
+            if path == "/api/projects":
+                return self.reply(projects.create(data.get("name")), 201)
+            if path == "/api/projects/import":
+                return self.reply(projects.migrate(data.get("board")))
+            if match := re.fullmatch(f"/api/projects/({ID})/(save|rename|copy|delete|restore)", path):
+                return self.reply(projects.action(match[1], match[2], data))
+        self.reply({"error": "未找到项目操作"}, 404)
+
     def handle_api(self):
         path = self.guard()
-        engine = self.server.engine
+        if self.command in ("GET", "HEAD") and path in STATIC:
+            return self.file(STATIC[path])
+        projects = getattr(self.server, "projects", None)
+        if projects is None:
+            return self.project_request(path, self.server.engine)
+        if path == "/api/projects" or path.startswith("/api/projects/") or self.path == "/api/status?projects=1":
+            return self.project_api(projects, path)
+        if match := re.fullmatch(f"/p/({ID})(/.*)", path):
+            key, path = match.groups()
+        elif path in ("/api/stop", "/api/environment", "/api/models", "/api/models/cancel"):
+            key = projects.default
+        elif path == "/api/status" and ORIGINAL not in projects.entries:
+            return self.reply(dict(app="framecanvas-h3", jobs=[], error="请刷新画布切换项目"))
+        else:
+            # Old tabs can only access their original workspace.
+            key = ORIGINAL
+        with projects.access(key, writing=self.command == "POST") as engine:
+            return self.project_request(path, engine)
+
+    def project_request(self, path, engine):
         if self.command in ("GET", "HEAD"):
             if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})/([0-9]{{1,3}})[.]png", path):
-                frame = media.decode_frame(self.output_path(match[1]), int(match[2]))
+                frame = media.decode_frame(self.output_path(engine, match[1]), int(match[2]))
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(frame)))
@@ -115,11 +153,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command != "HEAD":
                     self.wfile.write(frame)
                 return
-            if path in STATIC:
-                return self.file(STATIC[path])
             if path == "/api/environment":
-                with engine.lock:
-                    busy = any(j["state"] in ACTIVE for j in engine.records.values())
+                busy = engine.scheduler.busy()
                 return self.reply(dict(diagnostics.inspect(busy=busy), transfer=engine.transfers.status.copy()))
             if path == "/api/status":
                 return self.reply(engine.snapshot())
@@ -138,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(media.receive(self.rfile, n, path.rsplit("/", 1)[1], engine.assets))
             require(0 <= n <= (25*1024**2 if path == "/api/assets" else 65536), "文件过大，单图上限 25 MB")
             if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})", path):
-                source = self.output_path(match[1])
+                source = self.output_path(engine, match[1])
                 data = json.loads(self.rfile.read(n))
                 require(isinstance(data, dict) and "frame" in data, "请指定取帧方式")
                 pick = data["frame"]
@@ -182,6 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except FileNotFoundError:
             self.reply({"error": "未找到本地文件"}, 404)
+        except Conflict as exc:
+            self.reply({"error": str(exc)}, 409)
         except ValueError as exc:
             self.reply({"error": str(exc)}, 400)
         except Exception:
@@ -200,16 +237,21 @@ def serve(port):
     with (DATA / "service.lock").open("a") as lock, ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         # A second process must never mark the first worker's renders as interrupted.
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        server.engine = Engine(DATA)
+        server.projects = Projects(DATA)
         print(f"画布已启动 http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("正在退出")
-            for job in server.engine.snapshot()["jobs"]:
-                if job["state"] in ACTIVE:
-                    server.engine.cancel(job["id"])
-            while any(j["state"] in ACTIVE for j in server.engine.snapshot()["jobs"]):
+            scheduler = server.projects.scheduler
+            with scheduler.lock:
+                scheduler.closing = True
+                scheduler.transfers.stop()
+                for engine in scheduler.engines:
+                    for job in engine.records.values():
+                        if job["state"] in ACTIVE:
+                            engine.cancel(job["id"])
+            while scheduler.busy() or scheduler.transfers.status["state"] == "running":
                 time.sleep(0.2)
 
 

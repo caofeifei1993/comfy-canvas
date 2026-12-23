@@ -16,7 +16,7 @@ from PIL import Image
 import server
 import media
 import upscale
-from engine import ROOT, normalize_image, make_job, Engine
+from engine import ROOT, normalize_image, make_job, Engine, Scheduler
 from unittest.mock import patch
 
 
@@ -59,15 +59,11 @@ def run(tmp):
     except ValueError:
         pass
     # Exercise both routes with a detached in-memory queue and a fake child command only.
-    import queue
-    from h3.downloads import Transfers
-    engine = Engine.__new__(Engine)
-    engine.transfers = Transfers()
-    engine.records, engine.jobs, engine.lock = dict(entries), jobs, threading.RLock()
-    engine.pending, engine.closing = queue.Queue(), False
+    engine = Engine(tmp, Scheduler(start=False))
+    engine.records = dict(entries)
     with patch("upscale.available", return_value=["general"]):
         action = engine.enhance_existing(key, dict(upscale="general4"))
-    queued = engine.pending.get_nowait()
+    queued = engine.scheduler.pending.get_nowait()[1]
     assert queued["sourceJob"]==key and action["state"]=="queued"
     assert engine.records[action["id"]] is queued
     with patch("upscale.available", return_value=["general"]):
@@ -90,7 +86,7 @@ def run(tmp):
     with patch("upscale.available", return_value=["general"]):
         retry = engine.enhance_existing(key, dict(upscale="general2"))
     assert engine.cancel(retry["id"])["state"] == "cancelled"
-    assert engine.pending.get_nowait()["state"] == "cancelled"
+    assert engine.scheduler.pending.get_nowait()[1]["state"] == "cancelled"
     assert video.read_bytes()==before
     print("PASS offline standalone job tracking, duplicate protection, retry and cancel", flush=True)
     print("PASS offline mux, frame count, dimensions, identical AAC, no model imports", flush=True)

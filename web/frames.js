@@ -1,7 +1,7 @@
-import { $, api, dialog, esc, icon, message } from './ui.js';
+import { projectUrl, $, api, dialog, esc, icon, message } from './ui.js';
 import { isRef } from './ref.js';
 
-const imageUrl = (key) => '/assets/' + key + '.png';
+const imageUrl = (key) => projectUrl('/assets/') + key + '.png';
 const endpoint = (job) => '/api/frames/' + job;
 const labelFor = (link) => (link.pick == null ? '自动尾帧' : '固定第 ' + (link.pick + 1) + ' 帧');
 
@@ -198,7 +198,7 @@ function picker(link, title, onChoose) {
       : '上一幕重新生成后沿用此帧号。若新片较短，暂用尾帧。';
     clearTimeout(timer);
     preview.onload = preview.onerror = null;
-    const src = index === link.index ? imageUrl(link.asset) : endpoint(link.job) + '/' + index + '.png';
+    const src = index === link.index ? imageUrl(link.asset) : projectUrl(endpoint(link.job)) + '/' + index + '.png';
     if (loaded === index && preview.getAttribute('src') === src) {
       apply.disabled = false;
       note.hidden = true;

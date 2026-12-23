@@ -1,3 +1,4 @@
+import { openWorkspace, bindProjects } from './projects.js';
 import { frameLinks } from './frames.js';
 import { createUpscaleCard, paintUpscaleCard } from './upscale.js';
 import {
@@ -17,6 +18,7 @@ import {
 } from './ref.js';
 import {
   icon,
+  projectUrl,
   esc,
   $,
   ask,
@@ -43,14 +45,33 @@ const view = $('#view'),
   drawer = $('#drawer');
 const KEY = 'frame-h3-canvas-v2';
 const LEGACY_KEY = 'frame-h3-canvas-v1';
+function legacyBoard() {
+  try {
+    return JSON.parse(localStorage.getItem(KEY) || localStorage.getItem(LEGACY_KEY));
+  } catch {
+    return null;
+  }
+}
+document.body.inert = true;
+let workspace;
+try {
+  workspace = await openWorkspace(legacyBoard);
+} catch (err) {
+  document.body.inert = false;
+  document.body.innerHTML = '<main class="project-failed"><h2>暂时无法打开项目</h2><p>' +
+    esc(err.message) + '</p><a class="primary" href="/">重新打开画布</a></main>';
+  throw err;
+}
+document.body.inert = false;
 const active = (job) => ['running', 'queued', 'stopping'].includes(job?.state);
-const image = (key) => '/assets/' + key + '.png';
+const image = (key) => projectUrl('/assets/') + key + '.png';
 const values = () => Object.values(jobs);
 const compact = () => view.clientWidth < 690;
 const bounds = () => view.getBoundingClientRect();
 let jobs = {},
   status = { error: '正在连接本机服务', jobs: [] };
-let board = upgradeBoard({ title: '未命名画布', shots: [], serial: 0 });
+const cached = workspace ? workspace.project.board : legacyBoard();
+let board = upgradeBoard(cached?.shots?.length ? cached : { title: '未命名画布', shots: [], serial: 0 });
 let tx = 0,
   ty = 0,
   zoom = 1,
@@ -96,10 +117,15 @@ const frames = frameLinks({
 
 for (const el of document.querySelectorAll('[data-icon]')) el.outerHTML = icon(el.dataset.icon);
 
+// Visiting from another browser must not claim the old project's empty draft
+// before the browser that owns the legacy board has had a chance to import it.
+let initializing = true;
 function save() {
+  if (initializing && workspace?.original && !cached) return;
   try {
     board.camera = { tx, ty, zoom, width: view.clientWidth, height: view.clientHeight };
-    localStorage.setItem(KEY, JSON.stringify(board));
+    if (workspace) workspace.save(board);
+    else localStorage.setItem(KEY, JSON.stringify(board));
   } catch {
     $('#saved').textContent = '草稿保存失败';
   }
@@ -1407,7 +1433,7 @@ async function poll() {
   $('#count').hidden = !count;
   $('#status').className = status.error ? 'warn' : 'ready';
   $('#status span').textContent = status.disconnected ? '连接异常' : status.downloading
-    ? '模型下载中' : status.error ? '环境待配置' : count ? '正在生成' : 'ComfyUI 就绪';
+    ? '模型下载中' : status.error ? '环境待配置' : count ? '正在生成' : status.busyElsewhere ? '其他项目运行中' : 'ComfyUI 就绪';
 }
 $('#status').onclick = openStatus;
 $('#help').onclick = openHelp;
@@ -1694,10 +1720,10 @@ window.addEventListener('resize', () => {
     arrange();
   } else fit();
 });
-try {
-  const cached = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem(LEGACY_KEY));
-  if (cached?.shots?.length) board = upgradeBoard(cached);
-} catch {}
+if (workspace) {
+  board.title = workspace.project.name;
+  bindProjects(workspace, board, () => pendingImages.size || sending.size || submittingUpscale.size);
+}
 $('#title').textContent = board.title;
 if (board.shots.length) {
   board.materials.forEach(mountMaterial);
@@ -1716,5 +1742,6 @@ if (board.shots.length) {
   add({}, null, false);
   fit();
 }
+initializing = false;
 poll();
 setInterval(poll, 2500);

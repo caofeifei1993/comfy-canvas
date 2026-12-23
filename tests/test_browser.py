@@ -9,6 +9,7 @@ from test_engine import Engine, fixture_asset
 from test_ref import sample_media
 from unittest.mock import patch
 from engine import FL2VA, ROOT
+from projects import Projects, ORIGINAL
 from server import Handler, ThreadingHTTPServer
 
 
@@ -40,7 +41,8 @@ if __name__ == "__main__":
         patch("engine.preflight").start()
         patch("ref2va.missing_weights",return_value=[]).start()
         video,audio=sample_media(Path(tmp))
-        engine = server.engine = FixtureEngine(Path(tmp))
+        server.projects = Projects(Path(tmp), FixtureEngine)
+        engine = server.projects.engines[ORIGINAL]
         path = engine.assets / (fixture_asset(engine.assets)+".png")
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

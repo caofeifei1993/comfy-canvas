@@ -12,10 +12,13 @@
     <header>
       <div class="brand"><img src="/mark.svg" alt="" width="34" height="34" />Frame</div>
       <i class="bar"></i>
-      <button id="rename" title="重命名画布">
+      <button id="projects" title="项目管理" aria-label="项目管理" hidden>
+        <i data-icon="FolderOpen"></i>项目<i data-icon="ChevronDown"></i>
+      </button>
+      <button id="rename" title="重命名项目">
         <span id="title">未命名画布</span><i data-icon="Pencil"></i>
       </button>
-      <span id="saved"><i data-icon="CloudCheck"></i>已保存至本地</span>
+      <button id="saved"><i data-icon="CloudCheck"></i>已保存至本地</button>
       <div class="spacer"></div>
       <button id="status" title="环境检测与模型下载"><b class="led"></b><span>正在连接</span><i class="setup-label">环境与模型</i></button>
       <i class="bar"></i>

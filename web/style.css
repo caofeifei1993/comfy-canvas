@@ -1771,3 +1771,229 @@ dialog:has(#setup) {
   accent-color: var(--lime);
   width: 100%;
 }
+
+/* Project switcher */
+#projects {
+  background: #292b30;
+  border: 1px solid #393c42;
+  color: #e5e7ec;
+  gap: 7px;
+  padding: 7px 10px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+#projects:hover {
+  background: #35383e;
+}
+#projects .icon:first-child {
+  color: var(--lime);
+}
+#projects .icon:last-child {
+  color: var(--muted);
+  width: 13px;
+}
+#saved.save-error,
+.project-error {
+  color: #ffaba1;
+}
+#saved {
+  padding: 4px;
+}
+dialog:has(#project-list) {
+  width: min(620px, 94vw);
+}
+#project-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #ced1d9;
+}
+#project-form input {
+  font-size: 15px;
+  min-width: 0;
+}
+#project-form .row {
+  margin-top: 20px;
+  gap: 10px;
+}
+#project-form button,
+#project-list button {
+  font-size: 13px;
+  margin: 0;
+  width: auto;
+}
+#project-form button {
+  padding: 10px 20px;
+}
+#project-form .remove-project {
+  background: #f6968e;
+  color: #32171a;
+}
+#project-list .detail,
+#project-form .detail {
+  font-size: 13px;
+  margin-top: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.project-tools {
+  display: flex;
+  margin-bottom: 14px;
+  gap: 5px;
+}
+.project-tools button {
+  color: #a3a7b1;
+  padding: 8px 10px;
+}
+.project-tools [aria-pressed="true"] {
+  color: white;
+  background: #363940;
+}
+.project-tools .primary {
+  color: #182311;
+  height: 34px;
+}
+.project-tools .icon {
+  width: 15px;
+}
+.project-rows {
+  max-height: min(52dvh, 460px);
+  overflow: auto;
+  margin-top: 10px;
+  display: grid;
+  gap: 7px;
+}
+.project-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 13px;
+  border: 1px solid #393b43;
+  padding: 7px 9px 7px 7px;
+  background: #26282e;
+}
+.project-row.current {
+  border-color: #b6eb755e;
+  background: #b6eb750b;
+}
+.project-open {
+  justify-content: flex-start;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  padding: 7px;
+  gap: 11px;
+}
+.project-open:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.project-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #383d47;
+  color: #b6d1ef;
+}
+.current .project-icon {
+  background: #bef47718;
+  color: var(--lime);
+}
+.project-meta {
+  min-width: 0;
+  flex: 1;
+}
+.project-meta strong,
+.project-meta small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-meta strong {
+  font-size: 15px;
+  font-weight: 560;
+}
+.project-meta small {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #a2a7b0;
+}
+.project-tag {
+  border-radius: 6px;
+  background: #bef47714;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--lime);
+}
+.project-actions {
+  display: flex;
+  gap: 2px;
+}
+.project-actions button {
+  color: #b3b8c1;
+  padding: 9px;
+}
+.project-actions button:hover {
+  background: #ffffff12;
+}
+.project-actions [data-project-action="delete"]:hover {
+  color: #ffa098;
+}
+.project-actions .icon {
+  width: 16px;
+  height: 16px;
+}
+.project-none {
+  text-align: center;
+  color: var(--muted);
+  padding: 44px 0;
+}
+.project-error {
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.project-working {
+  opacity: 0.7;
+}
+.project-working:after {
+  display: block;
+  margin-top: 10px;
+  content: "正在处理，请稍候…";
+  color: var(--lime);
+  font-size: 13px;
+}
+.project-failed {
+  margin: 24vh auto;
+  text-align: center;
+  padding: 20px;
+}
+.project-failed p {
+  margin: 15px;
+}
+@media (max-width: 1100px) {
+  #saved:not(.save-error) { display: none; }
+}
+@media (max-width: 650px) {
+  header:before, #projects .icon:last-child, #rename .icon { display: none; }
+  #projects { padding: 6px; gap: 4px; }
+  #status span { display: none; }
+  #history { white-space: nowrap; }
+  #status:after { content: '环境'; }
+  #status { gap: 6px; padding: 0 3px; }
+  #saved.save-error { display: none; }
+}
+@media (max-width: 520px) {
+  dialog:has(#project-list) { padding: 15px; }
+  .project-tools { gap: 3px; }
+  #project-list .project-tools button { font-size: 12px; padding: 6px 7px; }
+  .project-icon, .project-date { display: none; }
+  .project-open { gap: 4px; padding: 5px; }
+  .project-meta small { font-size: 11px; }
+  .project-meta strong { font-size: 14px; }
+  .project-actions button { padding: 6px; }
+  .project-actions { gap: 0; }
+  .project-row { gap: 2px; padding: 7px 4px; }
+  .project-tag { padding: 2px 4px; }
+}

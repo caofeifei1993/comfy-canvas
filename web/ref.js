@@ -1,4 +1,4 @@
-import { icon, esc, api, choose } from './ui.js';
+import { projectUrl, icon, esc, api, choose } from './ui.js';
 
 export const isRef = (s) => s.mode === 'ref2va';
 export const selectors = `<div class="modes" aria-label="生成模式">
@@ -96,12 +96,12 @@ export function mediaTypes(s) {
     index: i,
     label: '图 ' + (i + 1),
     tag: '<Picture ' + (i + 1) + '>',
-    src: '/assets/' + key + '.png',
+    src: projectUrl('/assets/') + key + '.png',
   }));
   if (s.clip)
-    rows.push({ type: 'video', label: '视频', tag: '<Video 1>', src: '/assets/' + s.clip + '.mp4' });
+    rows.push({ type: 'video', label: '视频', tag: '<Video 1>', src: projectUrl('/assets/') + s.clip + '.mp4' });
   if (s.audio)
-    rows.push({ type: 'audio', label: '音频', tag: '<Audio 1>', src: '/assets/' + s.audio + '.wav' });
+    rows.push({ type: 'audio', label: '音频', tag: '<Audio 1>', src: projectUrl('/assets/') + s.audio + '.wav' });
   return rows;
 }
 
