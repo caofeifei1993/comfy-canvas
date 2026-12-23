@@ -1,6 +1,6 @@
 # Frame 本地视频画布
 
-Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连到镜头，填写提示词，通过本机 ComfyUI 工作流生成视频。素材可供多个镜头共用，成片可以取帧续接下一幕，也可以单独连接 2× 或 4× 超分节点。
+Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连到镜头，填写提示词，通过本机 ComfyUI 工作流生成视频。素材可供多个镜头共用，成片可以取帧续接下一幕，也可以单独连接 2× 或 4× 超分节点。把成片拖到底部的 **OpenCut Classic**，即可在当前项目里剪辑、配乐和导出。
 
 ## 新电脑快速开始
 
@@ -12,6 +12,7 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 2. 双击 **安装环境.command**。脚本在项目的 `.venv/` 安装 Python 包，下载固定版本的 ComfyUI 和三个扩展到 `.runtime/ComfyUI/`，并为项目内的 GGUF 加载器添加 Qwen3-VL 视觉投影适配。重复安装会复用版本匹配的目录。不会自动下载模型、启动推理或修改其他 ComfyUI 安装。
 3. 双击 **启动画布.command**。点击画布顶部的 **环境与模型**（窄屏点击状态指示灯），先选一个模型组，查看缺失清单后确认下载。也可以双击 **下载模型.command**，输入对应序号并确认。下载完成后选择相同的生成模式和采样方案。
 4. 双击 **检查环境.command** 可查看系统、内存、Python 依赖、FFmpeg、节点、端口、磁盘和模型状态。启动画布时也会自动检查。若之前只打开过画布，完整安装后请先双击 **停止画布.command**，再重新启动。
+5. 需要剪辑时，双击 **[安装剪辑.command](安装剪辑.command)** 完成首次构建。完成后在画布底部打开「剪辑」，详见[使用 OpenCut Classic 剪辑](#使用-opencut-classic-剪辑)。
 
 只想体验画布时可以直接双击「启动画布.command」。若当前 Python 缺少 Pillow，启动器会先安装轻量环境。素材整理和镜头连线无需模型。视频、音频处理与取帧仍需 FFmpeg 和 FFprobe。只有手动提交生成或超分任务才会开始推理。
 
@@ -64,6 +65,7 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 - [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) 提供 H3 和加速 LoRA。文本与视觉编码使用 [nif0/Qwen3-VL-32B-Instruct-MiniMax-H3-GGUF](https://huggingface.co/nif0/Qwen3-VL-32B-Instruct-MiniMax-H3-GGUF)。各模型来源和版本见 [模型清单](h3/models.json) 与 [LoRA 清单](h3/loras.json)。
 - 安装器使用 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)、[ComfyUI-SolAttn-MPS](https://github.com/yshenaw/ComfyUI-SolAttn-MPS) 和 [ComfyUI-AppleSilicon-FP8](https://github.com/pawel-mazurkiewicz/ComfyUI-AppleSilicon-FP8)。固定提交及本项目应用的适配见 [安装脚本](h3/install.py)。使用 PyTorch 注意力路径，未启用可选的 Flash Attention 和编译型 Metal 加速内核。
 - 视频超分使用 [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) 的模型权重，通过 [Spandrel](https://github.com/chaiNNer-org/spandrel) 加载。
+- 剪辑器基于 [OpenCut Classic 固定归档版本 cf5e79e](https://github.com/OpenCut-app/opencut-classic/tree/cf5e79e919144200294fb9fed22a222592a0aeea)，保留 [MIT 许可](opencut/LICENSE-OpenCut.txt)。[本地构建脚本](opencut/build.py) 校验官方源码包，将原版编辑器接入画布的项目管理、文件存储和工具栏。
 - 界面使用 [Lucide](https://github.com/lucide-icons/lucide) 图标，保留了 [Lucide 和 Feather 的许可声明](LUCIDE-LICENSE.txt)。
 
 ## 项目管理
@@ -72,7 +74,7 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 
 - **新建与切换**　点「新建项目」输入名称，或点列表中的项目名直接切换。切换前会保存当前画布。可通过地址栏链接回到指定项目，直接打开画布则回到该浏览器上次使用的项目。
 - **重命名**　点击顶栏项目名或项目列表中的铅笔按钮。重命名不会改变项目链接。
-- **复制**　点复制图标，输入名称后打开副本。复制包括节点布局、提示词、取帧和超分连线、参考文件、生成记录、成片和中间文件。副本可独立编辑，占用额外磁盘空间。
+- **复制**　点复制图标，输入名称后打开副本。复制包括节点布局、提示词、取帧和超分连线、参考文件、生成记录、成片、中间文件、OpenCut 工程和导入的剪辑素材。副本可独立编辑，占用额外磁盘空间。
 - **删除与恢复**　点垃圾桶并确认，整个项目会移入「回收站」，文件仍保留在本机。可随时恢复，同名时自动加编号。删除最后一个项目时会自动创建空项目。
 - **后台任务**　切换项目不会停止生成或超分。已提交任务的进度和结果保存在原项目中。该项目有任务运行、排队或正在写入素材时，请待完成后再复制或删除。
 - **升级旧画布**　首次启动会将旧版的素材和记录复制到初始项目，保留原目录。请用原浏览器和原地址打开新版，首次访问会导入该浏览器的旧画布，并保留旧草稿。若已有其他画布占用初始项目，旧草稿会单独导入一个项目。建议在同一个标签页中编辑同一项目，发生版本冲突时旧窗口不会覆盖另一窗口的新内容。
@@ -158,6 +160,17 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 - 使用官方 [Real-ESRGAN 权重](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0)，位于 `~/ComfyUI-Shared/models/upscale_models/`。通用为 `realesr-general-x4v3.pth`，动漫为 `realesr-animevideov3.pth`。两者均产生 4× 画面，2× 档再将其缩至目标大小。按帧分块推理，优先 MPS，不可用时用 CPU。仅在选择超分并开始处理后才加载权重。
 - 超分在生成任务完成音画合成之后串行执行，使用独立进程。超分失败不会删除原片。可在生成记录里查看进度和错误，单独重试超分。
 
+## 使用 OpenCut Classic 剪辑
+
+**首次安装**　双击 `安装剪辑.command`。请使用 Node.js 22.12 或更高版本和 npm。缺少 Node.js 时，脚本会尝试用已有的 Homebrew 安装。首次构建需要联网访问 GitHub 和 npm，构建产物放在 `.runtime/opencut/`。完成后刷新画布即可，无需另开 Node 服务。单独剪辑本地文件不需要模型。
+
+1. **添加成片**　把视频预览或「加入剪辑」按钮拖到底部，也可以直接点击按钮。单段按当前显示的原片或超分版本加入。按 B 框选多个镜头后点「加入剪辑」，按画布镜头顺序追加到当前场景的主轨末尾，优先使用对应的最新超分结果，跳过未完成镜头。一次批量加入可整批撤销。
+2. **调整片段**　点「最大化」展开多轨编辑器，点「分屏」回到画布与剪辑并排操作。选中主轨片段，用前移、后移按钮交换相邻顺序。拖动片段边缘裁剪，移动播放头后按 S 分割。点击剪辑区后按空格连续播放或暂停。⌘ Z 撤销剪辑，⌘ ⇧ Z 重做，画布与剪辑各自保留操作历史。收起面板会暂停播放。
+3. **配乐与导出**　点「背景音乐」从片头加入独立音轨，超过当前主轨时长的部分会自动裁掉，短音乐只播放一次。也可在素材面板点「导入」添加文件。单个导入文件最大 1 GiB。点右上角「导出」，选择 MP4 或 WebM，确认包含音频后点「开始导出」。浏览器会把成片下载到本机。
+4. **保存与复制**　每个画布项目有自己的剪辑工程。等工具栏显示「已保存至本地」再关闭页面。已加入的镜头引用加入时的任务和版本，重新生成镜头不会改动已有剪辑。复制整个项目会带上时间线和配乐，单独跨项目复制镜头只复制镜头相关内容。请保留任务目录里的源视频，备份时复制整个 `data/`。
+
+推荐在桌面版 Chrome 中使用，导出格式和大视频处理能力取决于浏览器编解码支持及可用内存。部分原版面板保留英文。本地版未接入在线素材库、云服务或自动语音转写。若提示尚未安装，请先运行安装脚本，再收起并重新展开剪辑区。
+
 ## 全能参考 Ref2VA
 
 点击「全能参考 Ref2VA」，也可以直接拖入视频，画布会自动切换。这个模式固定使用 Pika Flex Ref2VA 6 步。原有的「图生视频」仍使用 FL2VA，切回时会恢复它的采样选项。
@@ -201,6 +214,8 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 | 路径 | 内容 |
 | --- | --- |
 | `data/projects/<项目编号>/project.json` | 项目名、画布节点、布局与保存版本 |
+| `data/projects/<项目编号>/opencut/editor.json` | OpenCut 场景、轨道、剪辑设置与媒体引用 |
+| `data/projects/<项目编号>/opencut/*.bin` | 剪辑器导入的音乐及其他本地文件，按内容去重 |
 | `data/project-trash/<项目编号>/` | 可恢复的已删除项目 |
 | `data/assets/`、`data/jobs/` | 升级前的数据备份，仅在首次迁移时读取 |
 | `data/projects/<项目编号>/assets/` | 按内容去重的 PNG 图片、MP4 视频、WAV 音频 |
@@ -217,7 +232,7 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 
 ## 维护与验证
 
-下列检查使用临时目录、模拟下载响应和合成素材。浏览器检查需要 Node.js、Playwright 和 Chrome。运行画布本身不依赖 Node.js。测试以色条、测试音和普通图像缩放代替推理，不会加载模型或提交 ComfyUI 生成任务。
+下列检查使用临时目录、模拟下载响应和合成素材。浏览器检查需要 Node.js、Playwright 和 Chrome。构建剪辑器需要 Node.js，日常启动画布无需 Node 服务。测试以色条、测试音和普通图像缩放代替推理，不会加载模型或提交 ComfyUI 生成任务。
 
 ```zsh
 # 使用与双击启动相同的 Homebrew 搜索路径
@@ -227,6 +242,8 @@ node tests/connections.cjs
 .venv/bin/python -B tests/test_sequence.py
 .venv/bin/python -B tests/test_browser.py
 .venv/bin/python -B tests/test_projects.py --browser
+# 首次运行剪辑测试前，先执行 zsh 安装剪辑.command
+.venv/bin/python -B tests/test_opencut.py --browser
 ```
 
 可选的 `.venv/bin/python -B tests/check_comfy.py` 会短暂启动独立的 ComfyUI，读取节点注册表和队列，再关闭进程。它不属于上述离线测试。

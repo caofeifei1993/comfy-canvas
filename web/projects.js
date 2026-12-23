@@ -174,6 +174,7 @@ export function bindProjects(workspace, board, busy) {
 
   async function ready() {
     if (busy()) throw Error('正在准备素材或提交任务，请稍后再切换项目');
+    await workspace.flushEditor?.();
     await flush();
   }
   function go(id, focus, count = 1) {
@@ -221,9 +222,9 @@ export function bindProjects(workspace, board, busy) {
     const title = { create: '新建项目', copy: '复制项目', rename: '重命名项目', delete: '删除项目' }[action];
     const name = create ? '' : copy ? row.name.slice(0, 41) + ' · 副本' : row.name;
     const text = remove
-      ? '「' + row.name + '」的画布、素材和生成记录将一起移入回收站，可随时恢复。'
+      ? '「' + row.name + '」的画布、剪辑工程、素材和生成记录将一起移入回收站，可随时恢复。'
       : copy
-        ? '将复制画布、全部素材和生成记录。复制大文件可能需要一点时间。'
+        ? '将复制画布、剪辑工程、全部素材和生成记录。复制大文件可能需要一点时间。'
         : '';
     dialog(
       title,
@@ -260,6 +261,7 @@ export function bindProjects(workspace, board, busy) {
           project.name = board.title = result.name;
           project.revision = result.revision;
           setTitle(result.name);
+          await workspace.renameEditor?.(result.name);
         }
         if (back) await list(false);
         else modal.close();

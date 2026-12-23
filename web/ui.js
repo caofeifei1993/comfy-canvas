@@ -351,9 +351,11 @@ export function openStatus() {
 export function openHelp() {
   dialog(
     '使用画布',
-    '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、素材和生成记录，删除后可在回收站恢复。</p>' +
+    '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、剪辑、素材和生成记录，删除后可在回收站恢复。</p>' +
     '<p class="detail">项目名旁的箭头可撤销或重做移动、复制、删除、换素材和连线。整组操作算一步，最多 60 步。在输入框内按快捷键只编辑文字。</p>' +
     '<p class="detail">点「框选镜头」或按 B，拖动框选镜头卡和视频输出。点卡片可增减选择。拖动选中的镜头或视频输出可整体移动。在当前项目复制会沿用原素材，组内取帧线连接到副本。也可跨项目复制或批量删除，删除前会提示影响范围。按 Esc 退出框选。</p>' +
+    '<p class="detail">把原片或超分结果拖到底部「剪辑」，或框选镜头后点「加入剪辑」。批量加入优先使用超分结果。首次使用请双击「安装剪辑.command」。</p>' +
+    '<p class="detail">展开 OpenCut 后可最大化。拖边裁剪，选中片段按 S 分割，空格预览。剪辑区的撤销与画布独立。点「背景音乐」配乐，点「导出」下载视频。关闭页面前请等剪辑显示「已保存至本地」。</p>' +
     '<p class="detail">从视频输出的青色圆点拖到空白处，或点「接超分」，即可连接独立超分节点。也可从工具栏新建超分节点，再拖线连接视频输出。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理原片。</p>' +
       '<p class="detail">镜头「参数」里的自动超分默认关闭。已有视频也可从生成记录点「超分」。原片和原声保留，取帧始终读取原片。</p>' +
       '<p class="detail">从视频输出的橙色端口拖到下一个镜头，默认使用尾帧。拖到空白处可新建下一幕。点镜头内的「选帧」可固定帧号，上一幕重新生成成功后自动同步，不会自动生成下一幕。</p>' +
@@ -433,7 +435,8 @@ export function progress(j) {
 export function video(j) {
   const mode = j.upscaleReady ? 'enhanced' : 'video';
   return (
-    `<div class="preview"><video preload="metadata" controls playsinline src="${projectUrl('/' + mode + '/' + j.id + '.mp4')}"></video></div>` +
+    `<div class="preview"><video preload="metadata" controls playsinline src="${projectUrl('/' + mode + '/' + j.id + '.mp4')}"></video>
+      ${prefix ? '<button class="cut-source" title="点击或拖到下方，加入 OpenCut 当前场景" aria-label="加入剪辑">' + icon('Cut') + '加入剪辑</button>' : ''}</div>` +
     (j.upscaleReady
       ? `<div class="versions">
       <button data-version="video" aria-pressed="false">原片</button>

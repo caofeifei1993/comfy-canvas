@@ -58,12 +58,12 @@ def check_links(source, names):
 
 
 def copy_content(source, target):
-    for part in ("assets", "jobs"):
+    for part in ("assets", "jobs", "opencut"):
         path = source / part
         require(not path.is_symlink(), "项目数据目录不能是符号链接")
         if path.exists():
             shutil.copytree(path, target / part, ignore=check_links)
-        else:
+        elif part != "opencut":
             (target / part).mkdir()
 
 
@@ -195,6 +195,12 @@ class Projects:
                     transfer.stage(stage)
                 elif source:
                     copy_content(self.root / source, stage)
+                    editor_file = stage / "opencut" / "editor.json"
+                    if editor_file.is_file():
+                        edit = read_json(editor_file)
+                        edit["project"]["metadata"].update(id=key, name=name)
+                        edit["revision"] = 1
+                        write_json(editor_file, edit)
                 else:
                     for folder in ("assets", "jobs"):
                         (stage / folder).mkdir()

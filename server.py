@@ -19,6 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 import media
+import oc_storage
 from h3 import diagnostics
 from engine import ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
 from projects import Projects, Conflict, ID, MAX_BOARD, ORIGINAL
@@ -46,6 +47,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
+        if getattr(self, "editor_page", False):
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+                             "style-src 'self' 'unsafe-inline'; media-src 'self' blob: data:; "
+                             "img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self' blob:; "
+                             "connect-src 'self' blob: data:; frame-ancestors 'self'; "
+                             "base-uri 'none'; object-src 'none'; form-action 'none'")
+            return super().end_headers()
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
                          "base-uri 'none'; object-src 'none'; form-action 'none'")
@@ -123,6 +132,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self):
         path = self.guard()
+        if self.command in ("GET", "HEAD") and path.startswith("/opencut/"):
+            self.editor_page = path in ("/opencut/", "/opencut/index.html")
+            return self.file(oc_storage.static(path))
         if self.command in ("GET", "HEAD") and path in STATIC:
             return self.file(STATIC[path])
         projects = getattr(self.server, "projects", None)
@@ -153,6 +165,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command != "HEAD":
                     self.wfile.write(frame)
                 return
+            if path == "/api/opencut":
+                return self.reply(oc_storage.document(engine))
+            if match := re.fullmatch(f"/opencut-media/({ASSET_PATTERN})", path):
+                return self.file(oc_storage.asset(engine, match[1]))
             if path == "/api/environment":
                 busy = engine.scheduler.busy()
                 return self.reply(dict(diagnostics.inspect(busy=busy), transfer=engine.transfers.status.copy()))
@@ -169,6 +185,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.file(engine.jobs / match[1] / "video.mp4")
         else:
             n = int(self.headers.get("Content-Length", "0"))
+            if path == "/api/opencut/media":
+                return self.reply(oc_storage.upload(engine, self.rfile, n))
+            if path == "/api/opencut":
+                require(0 < n <= oc_storage.MAX_DOCUMENT, "剪辑工程文件过大，上限 32 MiB")
+                return self.reply(oc_storage.save(engine, self.rfile.read(n)))
             if path in ("/api/assets/video", "/api/assets/audio"):
                 return self.reply(media.receive(self.rfile, n, path.rsplit("/", 1)[1], engine.assets))
             require(0 <= n <= (25*1024**2 if path == "/api/assets" else 65536), "文件过大，单图上限 25 MB")

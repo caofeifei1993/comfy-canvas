@@ -6,6 +6,7 @@
     <title>Frame · 本地视频画布</title>
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/opencut.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -64,6 +65,9 @@
     <div id="selection-bar" class="surface" role="group" aria-label="框选操作" hidden>
       <span id="selection-count" aria-live="polite"></span>
       <div id="selection-actions" hidden>
+        <button id="cut-selection" title="按画布镜头顺序加入 OpenCut，优先使用超分" aria-label="加入剪辑">
+          <i data-icon="Cut"></i><span><span class="wide-label">加入</span>剪辑</span>
+        </button>
         <button id="duplicate-selection" class="primary" title="在当前项目复制  ⌘ / Ctrl + D" aria-label="在当前项目复制">
           <i data-icon="Copy"></i><span><span class="wide-label">在当前项目</span>复制</span>
         </button>
@@ -79,6 +83,19 @@
     <div class="hint"><span id="selection-hint" hidden><kbd>Shift</kbd> + 拖动框选 <b>·</b></span>拖动端口连线 <b>·</b> <kbd>空格</kbd> + 拖动平移 <b>·</b> <kbd>F</kbd> 适应窗口</div>
     <div id="wire-tip" hidden></div>
     <button class="surface" id="new"><i data-icon="Plus"></i>新建镜头</button>
+    <section id="cut" aria-label="剪辑工作区" hidden>
+      <div id="cut-top">
+        <button id="cut-toggle" aria-expanded="false" aria-controls="cut-panel" title="展开剪辑">
+          <i data-icon="Cut"></i>剪辑 <span>OpenCut Classic</span><i data-icon="ChevronDown"></i>
+        </button>
+        <span id="cut-note">拖入视频或超分结果</span>
+        <button id="cut-expand" title="最大化剪辑" aria-label="最大化剪辑">
+          <i data-icon="Scan"></i><span id="cut-size">最大化</span>
+        </button>
+      </div>
+      <div id="cut-panel" hidden><div id="cut-prompt" role="status"></div></div>
+    </section>
+    <div id="cut-ghost" hidden></div>
     <div id="toast" role="status" hidden></div>
     <aside id="drawer" hidden>
       <div class="row">

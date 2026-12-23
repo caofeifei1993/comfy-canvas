@@ -1,3 +1,4 @@
+import { bindEditor } from './opencut.js';
 import { editHistory } from './edits.js';
 import { openWorkspace, bindProjects } from './projects.js';
 import { shotSelection, shotGroup, duplicateGroup } from './selection.js';
@@ -200,9 +201,10 @@ function fitCards(boxes) {
   const w = view.clientWidth,
     h = view.clientHeight;
   const pad = mobile ? 24 : w < 920 ? 145 : 185;
-  zoom = Math.max(0.08, Math.min(1, (w - pad) / (r - x), (h - (mobile ? 85 : 140)) / (b - y)));
+  const split = document.body.classList.contains('cut-open');
+  zoom = Math.max(0.08, Math.min(1, (w - pad) / (r - x), (h - (split ? 45 : mobile ? 85 : 140)) / (b - y)));
   tx = Math.round((w - (x + r) * zoom) / 2 + (!mobile && w < 1000 ? 22 : 0));
-  ty = Math.round((h - (y + b) * zoom) / 2 - (mobile ? 25 : 15));
+  ty = Math.round((h - (y + b) * zoom) / 2 - (split ? 0 : mobile ? 25 : 15));
   transform();
   save();
 }
@@ -1917,6 +1919,23 @@ window.addEventListener('resize', () => {
 if (workspace) {
   $('#marquee').hidden = $('#selection-hint').hidden = false;
   board.title = workspace.project.name;
+  // Keep the original viewport when returning from a split or maximized editor.
+  let previousCamera;
+  function resizeCanvas(split) {
+    if (split) {
+      previousCamera ??= board.camera;
+      fit();
+    } else {
+      const camera = previousCamera;
+      previousCamera = null;
+      if (!camera) return;
+      if (camera.width !== view.clientWidth || camera.height !== view.clientHeight) return fit();
+      ({ tx, ty, zoom } = camera);
+      transform();
+      save();
+    }
+  }
+  bindEditor(workspace, board, { resizeCanvas, closeDrawer, clearSelection, getJob: id => jobs[id] });
   bindProjects(workspace, board, () => pendingImages.size || sending.size || submittingUpscale.size);
 }
 $('#title').textContent = board.title;
