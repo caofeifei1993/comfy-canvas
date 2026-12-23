@@ -60,3 +60,46 @@
     margin-left: auto;
   }
 }
+
+.frame-language {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  margin-right: 5px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
+.frame-language:hover {
+  background: var(--accent);
+}
+.frame-language:focus-within {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.frame-language select {
+  cursor: pointer;
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+  height: 30px;
+  outline: none;
+}
+.frame-language select:not(:focus) {
+  background: transparent;
+}
+.frame-language option {
+  color: var(--foreground);
+  background: var(--background);
+}
+.frame-actions button {
+  white-space: nowrap;
+}
+.frame-saved {
+  flex-shrink: 0;
+  max-width: 23ch;
+}
+html[lang='zh-CN'] .frame-head {
+  letter-spacing: 0;
+}

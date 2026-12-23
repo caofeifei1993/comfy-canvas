@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { toast } from 'sonner';
 import { EditorCore } from '@/core';
 import { BatchCommand } from '@/commands';
@@ -11,7 +12,7 @@ type Source = { source: string; name: string };
 let importing = false;
 
 async function append(inputs: (Source | File)[]) {
-  if (importing) throw Error('正在导入，请稍候');
+  if (importing) throw Error(t('Import in progress'));
   importing = true;
   const editor = EditorCore.getInstance();
   editor.playback.pause();
@@ -26,10 +27,10 @@ async function append(inputs: (Source | File)[]) {
         const file = item instanceof File ? item : await readFile(item.source, item.name);
         const [result] = await processMediaAssets({ files: [file] });
         if (!result?.duration || !['video', 'audio'].includes(result.type))
-          throw Error('无法读取音视频 · ' + item.name);
+          throw Error(t('Cannot read audio or video · {0}', item.name));
         asset = await editor.media.addMediaAsset({ projectId, asset: result });
       }
-      if (!asset?.duration) throw Error('素材导入失败 · ' + item.name);
+      if (!asset?.duration) throw Error(t('Import failed · {0}', item.name));
       assets.push({ ...asset, name: item.name });
     }
     const main = editor.scenes.getActiveScene().tracks.main;
@@ -71,8 +72,8 @@ export function moveClip(editor: EditorCore, direction: -1 | 1) {
   const selection = editor.selection.getSelectedElements();
   const clips = [...main.elements].sort((a, b) => a.startTime - b.startTime);
   const i = clips.findIndex((c) => c.id === selection[0]?.elementId);
-  if (selection.length !== 1 || i < 0) return toast('请在主轨选中一个视频片段');
-  if (!clips[i + direction]) return toast('已经在主轨边缘');
+  if (selection.length !== 1 || i < 0) return toast(t('Select one video clip on the main track'));
+  if (!clips[i + direction]) return toast(t('Already at the end of the track'));
   const left = clips[Math.min(i, i + direction)],
     right = clips[Math.max(i, i + direction)];
   const base = { sourceTrackId: main.id, targetTrackId: main.id };
@@ -96,7 +97,7 @@ export function bridge(editor: EditorCore) {
     busy: () => importing || editor.project.getExportState().isExporting,
     dirty: () => saving() || editor.save.getIsDirty(),
     async flush() {
-      if (this.busy()) throw Error('请等待剪辑导入或导出完成');
+      if (this.busy()) throw Error(t('Wait for the import or export to finish'));
       await flush(editor);
     },
   };

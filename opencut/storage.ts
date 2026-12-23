@@ -1,3 +1,4 @@
+import { t } from './i18n';
 // OpenCut still serializes its native scenes, timebase, tracks and settings.
 // Only the backing store changes. Each iframe has exactly one Frame project.
 import { storageService } from '@/services/storage/service';
@@ -6,14 +7,14 @@ import type { EditorCore } from '@/core';
 import type { MediaAsset } from '@/media/types';
 
 export const projectId = new URLSearchParams(location.search).get('project') || '';
-if (!/^[0-9a-f]{32}$/.test(projectId)) throw Error('请从画布打开剪辑');
+if (!/^[0-9a-f]{32}$/.test(projectId)) throw Error(t('Open the editor from the canvas'));
 const prefix = '/p/' + projectId + '/';
 const files = new WeakMap<File, string>();
 type StoredAsset = Omit<MediaAsset, 'file' | 'url'> & { source: string; mime: string };
 const media = new Map<string, StoredAsset>();
 let revision = 0;
 let documentData: SerializedProject;
-let status = '读取工程…';
+let status = 'Loading project...';
 let failure = '';
 let queue = Promise.resolve();
 let pending = 0;
@@ -32,15 +33,15 @@ function report(text: string) {
 
 function write(fn: () => Promise<void>) {
   pending++;
-  report('保存中…');
+  report('Saving...');
   const job = queue.then(fn);
   queue = job
     .catch((e) => {
-      failure = e.message || '保存失败';
+      failure = e.message || 'Save failed';
     })
     .finally(() => {
       pending--;
-      if (!pending) report('已保存至本地');
+      if (!pending) report('Saved locally');
     });
   return job;
 }
@@ -53,7 +54,7 @@ async function post(path: string, body: string | File) {
     keepalive: typeof body === 'string' && new Blob([body]).size < 60000,
   });
   const data = await res.json();
-  if (!res.ok) throw Error(data.error || '剪辑保存失败');
+  if (!res.ok) throw Error(data.error || t('Failed to save edits'));
   return data;
 }
 
@@ -72,9 +73,9 @@ async function persist() {
 
 export async function readFile(source: string, name: string, mime = 'video/mp4') {
   if (!/^(?:(video|enhanced)\/[a-f0-9]{32}\.mp4|opencut-media\/[a-f0-9]{64})$/.test(source))
-    throw Error('无效媒体来源');
+    throw Error(t('Invalid media source'));
   const response = await fetch(prefix + source);
-  if (!response.ok) throw Error('读取失败 · ' + name);
+  if (!response.ok) throw Error(t('Could not read {0}', name));
   const file = new File([await response.blob()], name, { type: mime });
   files.set(file, source);
   return file;
@@ -87,7 +88,7 @@ export async function flush(editor: EditorCore) {
   // Upstream may already be in saveNow with another edit queued behind it.
   const deadline = Date.now() + 30000;
   while (editor.save.getIsDirty() || pending) {
-    if (Date.now() > deadline) throw Error(failure || '剪辑仍在保存中，请稍后重试');
+    if (Date.now() > deadline) throw Error(failure || t('Still saving. Please try again shortly.'));
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
   if (failure) throw Error(failure);
@@ -96,7 +97,7 @@ export async function flush(editor: EditorCore) {
 export async function initialize(editor: EditorCore) {
   const res = await fetch(prefix + 'api/opencut');
   const data = await res.json();
-  if (!res.ok) throw Error(data.error || '无法读取剪辑');
+  if (!res.ok) throw Error(data.error || t('Could not load edits'));
   revision = data.revision;
   documentData = data.project;
   const name = new URLSearchParams(location.search).get('name') || 'Frame';
@@ -114,7 +115,7 @@ export async function initialize(editor: EditorCore) {
       get: async (id: string) => (id === projectId ? structuredClone(documentData) : null),
       set: ({ key, value }) =>
         write(async () => {
-          if (key !== projectId) throw Error('项目不匹配');
+          if (key !== projectId) throw Error(t('Project mismatch'));
           documentData = value;
           await persist();
         }),
@@ -144,5 +145,5 @@ export async function initialize(editor: EditorCore) {
       }),
   });
   if (!documentData) await editor.project.createNewProject({ name });
-  report('已保存至本地');
+  report('Saved locally');
 }

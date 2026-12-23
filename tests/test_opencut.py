@@ -64,7 +64,7 @@ def browser():
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=6", str(music)], check=True)
         service.projects = Projects(root, scheduler=Scheduler(start=False))
         service.projects.migrate(dict(
-            title="旅行剪辑", serial=2, materialSerial=1, upscaleSerial=1,
+            title="Assets", serial=2, materialSerial=1, upscaleSerial=1,
             materials=[dict(id="m1", index=1, mode="fl2va", pos=dict(x=0,y=8), refs=[key], frame=0)],
             shots=[dict(id=f"s{i}", index=i+1, materialId="m1", duration=5, method="pika6",
                         pos=dict(gen=dict(x=470, y=i*530), result=dict(x=1000, y=5+530*i)), mode="fl2va",

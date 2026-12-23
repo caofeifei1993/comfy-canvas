@@ -13,7 +13,39 @@ export function bindEditor(workspace, board, { resizeCanvas, getJob, closeDrawer
   dock.hidden = false;
   document.body.classList.add('has-cut');
   const host = () => frame?.contentWindow?.frameEditor;
-  const tip = '点击剪辑区后，用空格播放 · S 分割 · ⌘ / Ctrl Z 撤销';
+  let english = false;
+  try {
+    english = localStorage.getItem('frame-opencut-locale') === 'en';
+  } catch {
+    // The editor will announce its current language on mount.
+  }
+  const label = (zh, en) => (english ? en : zh);
+  const frameTitle = () => label('OpenCut Classic 剪辑器', 'OpenCut Classic editor');
+  function updateLabels() {
+    const open = !panel.hidden;
+    const full = document.body.classList.contains('cut-full');
+    dock.lang = english ? 'en' : 'zh-CN';
+    dock.setAttribute('aria-label', label('剪辑工作区', 'Video editor'));
+    $('#cut-label').textContent = label('剪辑', 'Edit');
+    toggle.title = open ? label('收起剪辑', 'Collapse editor') : label('展开剪辑', 'Open editor');
+    expand.title = full ? label('与画布分屏', 'Split with canvas') : label('最大化剪辑', 'Maximize editor');
+    expand.setAttribute('aria-label', expand.title);
+    $('#cut-size').textContent = full ? label('分屏', 'Split view') : label('最大化', 'Maximize');
+    note.textContent = open
+      ? label(
+          '点击剪辑区后，用空格播放 · S 分割 · ⌘ / Ctrl Z 撤销',
+          'Focus the editor · Space to play · S to split · ⌘ / Ctrl Z to undo',
+        )
+      : label('拖入视频或超分结果', 'Drop a video or upscaled clip here');
+    if (frame) frame.title = frameTitle();
+  }
+  updateLabels();
+  window.addEventListener('message', (event) => {
+    if (!frame || event.origin !== location.origin || event.source !== frame.contentWindow) return;
+    if (event.data?.type !== 'frame:locale') return;
+    english = event.data.locale === 'en';
+    updateLabels();
+  });
 
   function layout(mode) {
     const open = mode !== 'closed';
@@ -22,11 +54,7 @@ export function bindEditor(workspace, board, { resizeCanvas, getJob, closeDrawer
     document.body.classList.toggle('cut-full', full);
     panel.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.title = open ? '收起剪辑' : '展开剪辑';
-    expand.title = full ? '与画布分屏' : '最大化剪辑';
-    expand.setAttribute('aria-label', expand.title);
-    $('#cut-size').textContent = full ? '分屏' : '最大化';
-    note.textContent = open ? tip : '拖入视频或超分结果';
+    updateLabels();
     if (!open) host()?.pause();
     if (!full) resizeCanvas(open);
   }
@@ -35,12 +63,18 @@ export function bindEditor(workspace, board, { resizeCanvas, getJob, closeDrawer
     if (host()) return Promise.resolve(host());
     if (loading) return loading;
     prompt.hidden = false;
-    prompt.textContent = '正在打开本机 OpenCut Classic…';
+    prompt.textContent = label('正在打开本机 OpenCut Classic…', 'Opening OpenCut Classic…');
     loading = (async () => {
       const check = await fetch('/opencut/', { method: 'HEAD' });
-      if (!check.ok) throw Error('首次使用请双击项目目录里的「安装剪辑.command」，安装后收起再展开。');
+      if (!check.ok)
+        throw Error(
+          label(
+            '首次使用请双击项目目录里的「安装剪辑.command」，安装后收起再展开。',
+            'Run 安装剪辑.command in the project folder, then close and reopen this panel.',
+          ),
+        );
       frame = document.createElement('iframe');
-      frame.title = 'OpenCut Classic 剪辑器';
+      frame.title = frameTitle();
       frame.allow = 'fullscreen';
       frame.src = '/opencut/?' + new URLSearchParams({ project: workspace.project.id, name: board.title });
       return new Promise((resolve, reject) => {
@@ -55,7 +89,18 @@ export function bindEditor(workspace, board, { resizeCanvas, getJob, closeDrawer
           if (event.data === 'frame:ready' && host()) finish();
           if (event.data?.type === 'frame:failed') finish(Error(event.data.message));
         };
-        const timer = setTimeout(() => finish(Error('编辑器加载超时，请收起重试或改用新版 Chrome。')), 60000);
+        const timer = setTimeout(
+          () =>
+            finish(
+              Error(
+                label(
+                  '编辑器加载超时，请收起重试或改用新版 Chrome。',
+                  'Editor timed out. Reopen this panel or try a recent version of Chrome.',
+                ),
+              ),
+            ),
+          60000,
+        );
         window.addEventListener('message', receive);
         panel.append(frame);
       });
@@ -93,12 +138,13 @@ export function bindEditor(workspace, board, { resizeCanvas, getJob, closeDrawer
 
   workspace.renameEditor = (name) => host()?.rename(name);
   workspace.flushEditor = async () => {
-    if (sending || loading) throw Error('请等待剪辑工程加载或导入完成');
+    if (sending || loading)
+      throw Error(label('请等待剪辑工程加载或导入完成', 'Wait for loading or importing to finish.'));
     await host()?.flush();
   };
   const filename = (shot, enhanced) =>
-    (shot ? '镜头 ' + String(shot.index).padStart(2, '0') : '生成记录') +
-    (enhanced ? ' · 超分' : ' · 原片') +
+    (shot ? label('镜头 ', 'Shot ') + String(shot.index).padStart(2, '0') : label('生成记录', 'History')) +
+    (enhanced ? label(' · 超分', ' · Upscaled') : label(' · 原片', ' · Original')) +
     '.mp4';
 
   // A single result honors its version switch, even in the history drawer.
@@ -127,23 +173,30 @@ export function bindEditor(workspace, board, { resizeCanvas, getJob, closeDrawer
   }
   async function send(items) {
     const sources = items.filter(Boolean);
-    if (!sources.length) return message('请先选中有成片的镜头');
-    if (sending) return message('正在加入剪辑，请稍候');
+    if (!sources.length)
+      return message(label('请先选中有成片的镜头', 'Select a shot with a finished video.'));
+    if (sending) return message(label('正在加入剪辑，请稍候', 'Adding clips. Please wait.'));
     sending = true;
     clearSelection();
     try {
       const api = await open();
-      if (api.busy()) return message('请等待当前剪辑操作完成');
-      note.textContent = '正在加入 ' + sources.length + ' 段视频…';
+      if (api.busy())
+        return message(label('请等待当前剪辑操作完成', 'Wait for the current edit to finish.'));
+      note.textContent = label('正在加入 ' + sources.length + ' 段视频…', 'Adding clips…');
       await api.append(sources);
       const skipped = items.length - sources.length;
-      message('已加入 ' + sources.length + ' 段' + (skipped ? '，跳过 ' + skipped + ' 个未完成镜头' : ''));
+      message(
+        label(
+          '已加入 ' + sources.length + ' 段' + (skipped ? '，跳过 ' + skipped + ' 个未完成镜头' : ''),
+          'Clips added · ' + sources.length + (skipped ? ' · Skipped ' + skipped : ''),
+        ),
+      );
       if (!panel.hidden) frame.focus();
     } catch (error) {
       message(error.message);
     } finally {
       sending = false;
-      if (!panel.hidden) note.textContent = tip;
+      updateLabels();
     }
   }
   workspace.cutShots = (shots) => send(shots.map(bestSource));

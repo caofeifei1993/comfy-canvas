@@ -1,7 +1,6 @@
 """Build the pinned OpenCut Classic editor as a static, local-only application."""
 import fcntl
 import hashlib
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -58,36 +57,13 @@ def prepare():
     provider = src / "components/providers/editor-provider.tsx"
     code = provider.read_text()
     provider.write_text(code[:code.index("const isNotFound =")] +
-                        "const message = err instanceof Error ? err.message : '工程加载失败';\n"
+                        "const message = err instanceof Error ? err.message : 'Failed to load project';\n"
                         "setError(message);\nsetIsLoading(false);\n"
                         "parent.postMessage({type: 'frame:failed', message}, location.origin);\n"
                         "\t\t\t}\n\t\t};\n" + code[code.index("\n\t\tloadProject();"):])
-    export = src / "components/editor/export-button.tsx"
-    code = export.read_text()
-    code = re.sub(r"(?m)^(\s*)Export$", r"\1开始导出", code)
-    for old, new in ((">Export<", ">导出<"),
-                     ("Exporting project", "正在导出"), ("Export project", "导出视频"),
-                     ("Include audio in export", "包含音频"), (">Format<", ">格式<"),
-                     (">Quality<", ">画质<"), ("Export failed", "导出失败")):
-        code = code.replace(old, new)
-    export.write_text(code)
-    translations = {
-        "panels/assets/views/assets.tsx": {"\tImport\n": "\t导入\n"},
-        "panels/assets/drag-overlay.tsx": {"Drag and drop videos, photos, and audio files here": "拖入视频、图片或音频"},
-        "panels/properties/empty-view.tsx": {
-            "It's empty here": "暂未选择片段",
-            "Click an element on the timeline to edit its properties": "点击时间线上的片段，编辑它的属性",
-        },
-    }
-    for path, labels in translations.items():
-        source = src / "components/editor" / path
-        text = source.read_text()
-        for label, localized in labels.items():
-            text = text.replace(label, localized)
-        source.write_text(text)
     # No cloud analytics, model downloads or automatic inference in the local build.
     (src / "services/transcription/worker.ts").write_text(
-        'self.onmessage = () => self.postMessage({type:"init-error",error:"本地版未启用语音模型，请导入字幕或手动输入。"});\n')
+        'self.onmessage = () => self.postMessage({type:"init-error",error:"Speech recognition is disabled locally. Import subtitles or enter text manually."});\n')
     for file in src.rglob("*.ts*"):
         text = file.read_text()
         for folder in ("fonts", "effects", "icons", "flags", "platform-guides", "shapes", "logos"):
@@ -111,6 +87,7 @@ def build():
         if not stamp.exists() or stamp.read_text() != digest:
             subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=WORK, check=True)
             stamp.write_text(digest)
+        subprocess.run(["node", "localize.mjs"], cwd=WORK, check=True)
         subprocess.run(["node", "node_modules/vite/bin/vite.js", "build"], cwd=WORK, check=True)
         dest = RUNTIME / "opencut"
         prev = RUNTIME / "oc-previous"
