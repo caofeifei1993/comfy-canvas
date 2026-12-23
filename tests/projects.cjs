@@ -341,6 +341,7 @@ const legacy = {
     console.log(
       'PASS marquee, Shift add, additive tap, cancel, mobile, single batch, shared files, intact source, fit group',
     );
+    await require('./local-selection.cjs')(page, get, dest.id);
     assert.deepEqual(errors, []);
     console.log(
       'PASS cross-project shot copy, upstream frame, independent video & upscale, new project, stay & focus',

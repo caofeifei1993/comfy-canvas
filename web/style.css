@@ -2060,6 +2060,10 @@ dialog:has(#project-list) {
   font-weight: bold;
   pointer-events: none;
 }
+#view.boxing .node.batch-selected,
+.node.batch-selected .subhead {
+  cursor: grab;
+}
 #selection-bar {
   bottom: 18px;
   left: 50%;
@@ -2073,34 +2077,61 @@ dialog:has(#project-list) {
 #selection-bar:not([hidden]) + .hint {
   display: none;
 }
-#copy-selection {
+#selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#selection-actions button {
   font-size: 13px;
-  padding: 0 14px;
+  padding: 0 12px;
   height: 36px;
   width: auto;
   border-radius: 8px;
+}
+#selection-actions .icon {
+  width: 16px;
+  height: 16px;
+}
+#copy-selection {
+  color: #e4e6ee;
+}
+#delete-selection:hover {
+  background: #ff939313;
 }
 #clear-selection {
   color: #b8bcc6;
   width: 28px;
   height: 32px;
 }
-@media (max-width: 810px) {
+@media (max-width: 960px) {
   #selection-bar {
     top: calc(var(--top) + 10px);
     bottom: auto;
     gap: 7px;
     padding-left: 11px;
   }
-  #copy-selection {
-    padding: 0 10px;
+}
+@media (max-width: 545px) {
+  #selection-actions .wide-label {
+    display: none;
+  }
+  #selection-actions button {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  #selection-bar {
+    gap: 4px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 375px) {
+  #selection-actions .icon {
+    display: none;
   }
 }
 @media (max-width: 355px) {
   .rail button {
     width: 26px;
-  }
-  #copy-selection .icon {
-    display: none;
   }
 }

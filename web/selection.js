@@ -1,10 +1,54 @@
 import { $ } from './ui.js';
 
-// Selection is local to this tab. Neither dragging nor clearing writes to the board.
-export function shotSelection(board, panels, workspace) {
+// Resolve a selection once, in board order. A material with any consumer
+// outside the selection stays in place when the group moves.
+export function shotGroup(board, shots) {
+  const ids = new Set(shots.map((s) => s.id));
+  const materials = new Set(shots.map((s) => s.materialId));
+  const outside = board.shots.filter((s) => !ids.has(s.id));
+  for (const s of outside) materials.delete(s.materialId);
+  return {
+    shots,
+    ids,
+    materials: board.materials.filter((m) => materials.has(m.id)),
+    upscalers: board.upscalers.filter((u) => ids.has(u.source)),
+    downstream: outside.filter((s) => ids.has(s.frameLink?.source)),
+  };
+}
+
+// Local duplicates share the same material nodes and immutable output files.
+// Only edges with both ends in the group change their source.
+export function duplicateGroup(board, group, top) {
+  const { shots, upscalers } = structuredClone({ shots: group.shots, upscalers: group.upscalers });
+  const ids = new Map(shots.map((s) => [s.id, crypto.randomUUID()]));
+  const positions = [...shots.flatMap((s) => [s.pos.gen, s.pos.result]), ...upscalers.map((u) => u.pos)];
+  const dy = top - Math.min(...positions.map((pos) => pos.y));
+  for (const pos of positions) pos.y += dy;
+  let serial = board.serial;
+  let upscaleSerial = board.upscaleSerial;
+  for (const s of shots) {
+    s.index = ++serial;
+    s.id = ids.get(s.id);
+    const link = s.frameLink;
+    if (link && ids.has(link.source)) link.source = ids.get(link.source);
+  }
+  for (const u of upscalers) {
+    u.index = ++upscaleSerial;
+    u.id = crypto.randomUUID();
+    u.source = ids.get(u.source);
+  }
+  board.serial = serial;
+  board.upscaleSerial = upscaleSerial;
+  board.shots.push(...shots);
+  board.upscalers.push(...upscalers);
+  return { shots, upscalers };
+}
+
+// The selection itself is local to this tab.
+export function shotSelection(board, panels, workspace, actions) {
   const box = $('#selection-box');
   const bar = $('#selection-bar');
-  const copy = $('#copy-selection');
+  const chosen = () => board.shots.filter((s) => ids.has(s.id));
   let ids = new Set();
   let enabled = false;
 
@@ -18,21 +62,26 @@ export function shotSelection(board, panels, workspace) {
     }
     ids = next;
     bar.hidden = !ids.size && !enabled;
-    copy.hidden = !ids.size;
+    $('#selection-actions').hidden = !ids.size;
     $('#selection-count').textContent = ids.size ? '已选 ' + ids.size + ' 个镜头' : '拖动框选，点镜头增减';
   }
-  copy.onclick = () => workspace.copyShots(board.shots.filter((s) => ids.has(s.id)));
+  $('#copy-selection').onclick = () => workspace.copyShots(chosen());
+  $('#duplicate-selection').onclick = () => actions.duplicate(chosen());
+  $('#delete-selection').onclick = () => actions.remove(chosen());
 
   function begin(event, shot) {
     const start = ids;
     const x = event.clientX;
     const y = event.clientY;
     const additive = event.shiftKey;
+    const moving = !additive && shot && start.has(shot.id) ? actions.move(chosen()) : null;
     const cards = [];
     // Use viewport rectangles for zoomed, panned and stacked layouts. A shot
     // and its output represent a single selectable item.
-    for (const [id, group] of panels) {
-      for (const el of Object.values(group)) cards.push([id, el.getBoundingClientRect()]);
+    if (!moving) {
+      for (const [id, group] of panels) {
+        for (const el of Object.values(group)) cards.push([id, el.getBoundingClientRect()]);
+      }
     }
     let moved = false;
     function move(e) {
@@ -40,6 +89,7 @@ export function shotSelection(board, panels, workspace) {
       const h = Math.abs(e.clientY - y);
       if (!moved && Math.max(w, h) < 4) return;
       moved = true;
+      if (moving) return moving.preview(e.clientX - x, e.clientY - y);
       const left = Math.min(x, e.clientX);
       const top = Math.min(y, e.clientY);
       box.hidden = false;
@@ -58,6 +108,7 @@ export function shotSelection(board, panels, workspace) {
     function end(e) {
       if (e?.type === 'pointerup') move(e);
       box.hidden = true;
+      if (moving && moved) return moving.finish(e?.type === 'pointerup');
       if (e?.type !== 'pointerup') return update(start);
       if (moved) return;
       if (!shot) return update(additive ? start : new Set());
@@ -65,11 +116,12 @@ export function shotSelection(board, panels, workspace) {
       if (!next.delete(shot.id)) next.add(shot.id);
       update(next);
     }
-    return { move, end };
+    return { move, end, moving: !!moving };
   }
 
   return {
     begin,
+    replace: (shots) => update(new Set(shots.map((s) => s.id))),
     has: (id) => ids.has(id),
     get size() {
       return ids.size;

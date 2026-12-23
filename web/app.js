@@ -1,5 +1,5 @@
 import { openWorkspace, bindProjects } from './projects.js';
-import { shotSelection } from './selection.js';
+import { shotSelection, shotGroup, duplicateGroup } from './selection.js';
 import { frameLinks } from './frames.js';
 import { createUpscaleCard, paintUpscaleCard } from './upscale.js';
 import {
@@ -38,6 +38,7 @@ import {
   historyRow,
   methodName,
   choose,
+  dialog,
 } from './ui.js';
 
 const view = $('#view'),
@@ -90,7 +91,11 @@ const panels = new Map(),
   submittingUpscale = new Set(),
   sending = new Set(),
   pendingImages = new Set();
-const selection = workspace && shotSelection(board, panels, workspace);
+const selection = workspace && shotSelection(board, panels, workspace, {
+  move: beginGroupMove,
+  duplicate: duplicateSelection,
+  remove: confirmRemoveSelection,
+});
 const materialOf = (s) => board.materials.find((m) => m.id === s?.materialId);
 const linked = (m) => board.shots.filter((s) => s.materialId === m.id);
 const busy = (s) => pendingImages.has(s?.materialId);
@@ -175,8 +180,7 @@ function elements(shots) {
   }
   return [...list];
 }
-function range(shots) {
-  const boxes = elements(shots);
+function range(boxes = [...nodes.children]) {
   return {
     x: Math.min(...boxes.map((el) => el.offsetLeft)),
     y: Math.min(...boxes.map((el) => el.offsetTop)),
@@ -185,7 +189,10 @@ function range(shots) {
   };
 }
 function fit(shots) {
-  const { x, y, r, b } = range(shots),
+  fitCards(elements(shots));
+}
+function fitCards(boxes) {
+  const { x, y, r, b } = range(boxes),
     mobile = compact();
   const w = view.clientWidth,
     h = view.clientHeight;
@@ -800,7 +807,7 @@ function checkBindings(s) {
   warning.textContent = missing ? '缺少 ' + missing + '，请检查素材或提示词' : '';
   return missing;
 }
-function mount(s) {
+function mount(s, redraw = true) {
   panels.set(s.id, {});
   const g = node(
     s,
@@ -833,7 +840,7 @@ function mount(s) {
   g.querySelector('.chars').textContent = s.prompt.length + ' / 6000';
   settingsRow(s);
   updateShot(s);
-  renderJob(s);
+  renderJob(s, redraw);
 }
 function generationButton(s) {
   const group = panels.get(s.id);
@@ -866,7 +873,7 @@ function generationButton(s) {
     button.dataset.render = html;
   }
 }
-function renderJob(s) {
+function renderJob(s, redraw = true) {
   const group = panels.get(s.id),
     j = jobs[s.job],
     g = group.gen;
@@ -904,7 +911,7 @@ function renderJob(s) {
     }
   }
   position(s);
-  connect();
+  if (redraw) connect();
 }
 function discardMaterial(m) {
   if (linked(m).length) return;
@@ -913,21 +920,132 @@ function discardMaterial(m) {
   board.materials = board.materials.filter((other) => other !== m);
   if (selected === m) select(board.shots[0]);
 }
-function removeShot(s) {
-  if (active(jobs[s.job]) || sending.has(s.id)) return message('请先停止这个镜头的任务');
-  if (upTargets(s).some(upLocked)) return message('请等待关联的超分任务结束');
-  if (busy(s)) return message('请稍候，正在准备素材');
-  const m = materialOf(s);
-  Object.values(panels.get(s.id)).forEach((el) => el.remove());
-  panels.delete(s.id);
-  board.shots = board.shots.filter((other) => other !== s);
-  for (const u of upTargets(s)) linkUpscaler(u, null);
-  for (const target of frames.targets(s)) frames.disconnect(target);
-  if (m) {
-    if (!linked(m).length && !hasMedia(m)) discardMaterial(m);
-    else refreshMedia(m);
+function beginGroupMove(shots) {
+  const group = shotGroup(board, shots);
+  const scale = zoom;
+  let dx = 0;
+  let dy = 0;
+  // Preview in the DOM only. Async frame updates can save the board mid-drag.
+  // Commit even the reserved position for a result that hasn't appeared yet.
+  function paint(x, y, commit = false) {
+    function place(el, pos) {
+      const next = { x: pos.x + x, y: pos.y + y };
+      if (el) move(el, next);
+      if (commit) Object.assign(pos, next);
+    }
+    for (const s of shots) {
+      const cards = panels.get(s.id);
+      place(cards.gen, s.pos.gen);
+      place(cards.result, s.pos.result);
+    }
+    for (const m of group.materials) place(panelOf(m), m.pos);
+    for (const u of group.upscalers) place(upscalers.get(u.id), u.pos);
+    connect();
   }
-  if (!board.shots.length) add();
+  return {
+    preview(x, y) {
+      dx = x / scale;
+      dy = y / scale;
+      paint(dx, dy);
+    },
+    finish(commit) {
+      if (!commit) return paint(0, 0);
+      paint(dx, dy, true);
+      save();
+    },
+  };
+}
+
+function editableGroup(group) {
+  const reason = group.shots.some((s) => active(jobs[s.job]) || sending.has(s.id))
+    ? '请先等待选中的镜头完成或停止生成'
+    : group.upscalers.some(upLocked)
+      ? '请等待关联的超分任务完成'
+      : group.shots.some(busy)
+        ? '请等待素材准备完成'
+        : '';
+  if (reason) message(reason);
+  return !reason && group.shots.length > 0;
+}
+
+function duplicateSelection(shots) {
+  const group = shotGroup(board, shots);
+  if (!editableGroup(group)) return;
+  const copies = duplicateGroup(board, group, range().b + 90);
+  const used = new Set(shots.map((s) => s.materialId));
+  for (const m of board.materials) if (used.has(m.id)) refs(m);
+  for (const s of copies.shots) mount(s, false);
+  copies.upscalers.forEach(mountUpscaler);
+  repaintUpscalers();
+  connect();
+  if (hand) mode(false, false);
+  selected = copies.shots[0];
+  selection.replace(copies.shots);
+  // Fit only the new cards. Their shared inputs may be far away on the canvas.
+  fitCards([
+    ...copies.shots.flatMap((s) => Object.values(panels.get(s.id))),
+    ...copies.upscalers.map((u) => upscalers.get(u.id)),
+  ]);
+  message('已复制 ' + shots.length + ' 个镜头，可拖动副本调整位置');
+}
+
+function confirmRemoveSelection(shots) {
+  const group = shotGroup(board, shots);
+  if (!editableGroup(group)) return;
+  const effects = [
+    group.upscalers.length && `同时移除 ${group.upscalers.length} 个关联超分节点。`,
+    group.downstream.length && `将断开 ${group.downstream.length} 个未选镜头的上一幕取帧连线。`,
+    '保留素材文件、共用素材节点、成片和生成记录。',
+  ].filter(Boolean).join('');
+  dialog(
+    `删除选中的 ${shots.length} 个镜头？`,
+    `<form id="project-form">
+      <p class="detail">${effects}</p>
+      <div class="row"><div class="spacer"></div><button type="button" autofocus>取消</button>
+      <button class="primary remove-project" id="confirm-delete-selection">确认删除</button></div>
+    </form>`,
+  );
+  $('#project-form [type=button]').onclick = () => $('#modal').close();
+  $('#project-form').onsubmit = (e) => {
+    e.preventDefault();
+    $('#modal').close();
+    removeGroup(group, true);
+  };
+}
+
+function removeGroup(group, removeUpscalers = false) {
+  if (!editableGroup(group)) return;
+  clearSelection();
+  const affected = new Set();
+  for (const s of group.shots) {
+    affected.add(s.materialId);
+    Object.values(panels.get(s.id)).forEach((el) => el.remove());
+    panels.delete(s.id);
+  }
+  board.shots = board.shots.filter((s) => !group.ids.has(s.id));
+  for (const u of group.upscalers) {
+    if (removeUpscalers) {
+      upscalers.get(u.id).remove();
+      upscalers.delete(u.id);
+    } else {
+      u.source = null;
+      u.job = null;
+    }
+  }
+  if (removeUpscalers) board.upscalers = board.upscalers.filter((u) => !group.ids.has(u.source));
+  // Invalidate pending frame callbacks before redrawing or saving anything.
+  for (const target of group.downstream) {
+    delete target.frameLink;
+    affected.add(target.materialId);
+    refreshShot(target);
+  }
+  for (const m of board.materials) {
+    if (!affected.has(m.id)) continue;
+    if (!linked(m).length && !hasMedia(m)) discardMaterial(m);
+    else refs(m);
+  }
+  repaintUpscalers();
+  if (!board.shots.length) add({}, null, false);
   select(board.shots[0]);
   connect();
   fit();
@@ -1202,7 +1320,7 @@ function shotMenu(s) {
             ? '同时断开此镜头的取帧和超分连线，保留其他节点及生成记录。'
             : '只移除当前镜头，保留已有素材、其他镜头和生成记录。',
           '删除',
-          () => removeShot(s),
+          () => removeGroup(shotGroup(board, [s])),
         ),
     ],
   ]);
@@ -1598,14 +1716,17 @@ view.addEventListener('pointerdown', (e) => {
     u = el && upscaleFrom(el);
   const item = u || m || shotFrom(e.target);
   const pan = hand || space || e.button === 1;
-  const shiftSelect = e.shiftKey && !e.target.closest('button,textarea,select,video,audio,input,a,label,.edge');
-  if (selection && !pan && (boxing || (shiftSelect && (!el || (!m && !u))))) {
+  const shot = !m && !u && shotFrom(e.target);
+  const control = e.target.closest('button,textarea,select,video,audio,input,a,label,.edge');
+  const shiftSelect = e.shiftKey && !control && (!el || shot);
+  const moveSelected = shot && selection?.has(shot.id) && !control && !e.target.closest('.prompt,.progress');
+  if (selection && !pan && (boxing || shiftSelect || moveSelected)) {
     e.preventDefault();
     document.activeElement?.blur();
     document.querySelector('.node.selected')?.classList.remove('selected');
-    drag = { id: e.pointerId, selection: selection.begin(e, shotFrom(e.target)) };
+    drag = { id: e.pointerId, selection: selection.begin(e, shot) };
     view.setPointerCapture(e.pointerId);
-    view.classList.add('selecting');
+    view.classList.add(drag.selection.moving ? 'moving' : 'selecting');
     return;
   }
   const socket = e.target.closest('[data-socket]')?.dataset.socket;
@@ -1712,7 +1833,17 @@ window.addEventListener('keydown', (e) => {
     } else generate(item);
     return;
   }
-  if (e.target.closest('textarea,input,select,video,audio') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest('textarea,input,select,video,audio,[contenteditable=true]') || e.altKey) return;
+  if (selection?.size) {
+    const duplicate = (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'd';
+    const remove = !e.metaKey && !e.ctrlKey && (e.key === 'Delete' || e.key === 'Backspace');
+    if (duplicate || remove) {
+      e.preventDefault();
+      if (!e.repeat) $(duplicate ? '#duplicate-selection' : '#delete-selection').click();
+      return;
+    }
+  }
+  if (e.metaKey || e.ctrlKey) return;
   if (e.code === 'Space' && !e.target.closest('button')) {
     e.preventDefault();
     space = true;
@@ -1763,9 +1894,10 @@ if (workspace) {
 $('#title').textContent = board.title;
 if (board.shots.length) {
   board.materials.forEach(mountMaterial);
-  board.shots.forEach(mount);
+  for (const s of board.shots) mount(s, false);
   board.upscalers.forEach(mountUpscaler);
   repaintUpscalers();
+  connect();
   selected = board.shots[0];
   const c = board.camera;
   if (c && c.width === view.clientWidth && c.height === view.clientHeight) {
