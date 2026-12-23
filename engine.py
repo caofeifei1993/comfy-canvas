@@ -119,6 +119,10 @@ def make_job(params, assets):
     job = dict(id=uuid.uuid4().hex, created=time.time(), state="queued", prompt=prompt.strip(),
                 mode=mode, clip=clip, audio=audio, soundtrack=soundtrack,
                 method=method, refs=refs, duration=duration, effects=effects, seed=seed)
+    if "shotId" in params:
+        shot_id = params["shotId"]
+        require(isinstance(shot_id, str) and 0 < len(shot_id) <= 128, "镜头编号无效")
+        job["shotId"] = shot_id
     preset = params.get("upscale", "off")
     if preset != "off":
         upscale.validate(preset)

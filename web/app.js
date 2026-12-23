@@ -1173,6 +1173,9 @@ function shotMenu(s) {
       () => add({ ...s, ...(combinedMedia(s, materialOf(s)) || {}), mode: s.mode }),
       '复制一份独立素材和当前参数',
     ],
+    ...(workspace
+      ? [['FolderOpen', '复制到其他项目', () => workspace.copyShot(s), '带上素材、连线、原片与超分结果']]
+      : []),
     ['Focus', '定位到此镜头', () => fit([s])],
     ['Image', '素材连接', () => sourceMenu(s)],
     [
@@ -1743,5 +1746,10 @@ if (board.shots.length) {
   fit();
 }
 initializing = false;
-poll();
+poll().then(() => {
+  const focus = board.shots.find((s) => s.id === workspace?.focus);
+  if (!focus) return;
+  select(focus, panels.get(focus.id).gen);
+  fit([focus, ...upTargets(focus)]);
+});
 setInterval(poll, 2500);

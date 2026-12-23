@@ -117,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(projects.create(data.get("name")), 201)
             if path == "/api/projects/import":
                 return self.reply(projects.migrate(data.get("board")))
-            if match := re.fullmatch(f"/api/projects/({ID})/(save|rename|copy|delete|restore)", path):
+            if match := re.fullmatch(f"/api/projects/({ID})/(save|rename|copy|copy-shot|delete|restore)", path):
                 return self.reply(projects.action(match[1], match[2], data))
         self.reply({"error": "未找到项目操作"}, 404)
 

@@ -163,7 +163,7 @@ const asset = process.argv[3];
     assert.equal(await ref.locator('[data-soundtrack]').isChecked(), true);
     await page.setViewportSize({ width: 390, height: 844 });
     await gen.locator('[data-do=menu]').click();
-    await $('.choice').nth(1).click();
+    await page.getByText('定位到此镜头', { exact: true }).click();
     const bounds = await gen.boundingBox(),
       box = await ref.boundingBox();
     assert.ok(box.y + box.height <= bounds.y);

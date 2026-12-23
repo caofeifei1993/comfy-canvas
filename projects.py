@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from engine import Engine, Scheduler, read_json, require, write_json
+from shot_copy import ShotCopy
 
 ORIGINAL = "0" * 32
 ID = r"[0-9a-f]{32}"
@@ -174,10 +175,10 @@ class Projects:
             index += 1
         return proposal
 
-    def create(self, name, source=None, *, imported=None, digest=None):
+    def create(self, name, source=None, *, imported=None, digest=None, transfer=None):
         with self.lock:
             key = uuid.uuid4().hex
-            name = self.unique(name, auto=imported is not None)
+            name = self.unique(name, auto=digest is not None)
             board = imported
             if source:
                 old = self.entry(source)
@@ -190,7 +191,9 @@ class Projects:
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 stage = Path(tmp) / "new"
                 stage.mkdir()
-                if source:
+                if transfer:
+                    transfer.stage(stage)
+                elif source:
                     copy_content(self.root / source, stage)
                 else:
                     for folder in ("assets", "jobs"):
@@ -224,6 +227,36 @@ class Projects:
                 return self.create(name[:40] + " · 旧画布", ORIGINAL, imported=board, digest=digest)
             name = self.unique(name, ORIGINAL, auto=True)
             return self.update(original, name=name, board=dict(board, title=name), legacyDigest=digest)
+
+    def copy_shot(self, source, data):
+        # Called under the project lock after verifying the source revision.
+        key = source["id"]
+        self.idle(key)
+        plan = ShotCopy(self.engines[key], check_board(source["board"]), data.get("shot"))
+        counts = plan.counts()
+        if data.get("preview") is True:
+            return counts
+        target = data.get("target")
+        dest = None
+        if target is not None:
+            require(isinstance(target, str) and target != key, "请选择其他项目")
+            dest = self.entry(target)
+            if data.get("targetRevision") != dest["revision"]:
+                raise Conflict("目标项目已更新，请重新打开复制窗口")
+            self.idle(target)
+
+        board = plan.merge(dest and dest["board"])
+        size = len(json.dumps(board, ensure_ascii=False, separators=(",", ":")).encode())
+        require(size < MAX_BOARD - 1024, "复制后画布过大，请改用新项目")
+        if dest is None:
+            result = self.create(data.get("name"), imported=board, transfer=plan)
+        else:
+            engine = self.engines[target]
+            with plan.append_files(engine.data), self.scheduler.lock:
+                result = self.update(dest, board=dict(board, title=dest["name"]), lastWrite=None)
+                engine.records.update(plan.records)
+                result["jobs"] = len(engine.records)
+        return dict(result, focus=plan.focus, copied=counts)
 
     def action(self, key, action, data):
         require(isinstance(data, dict), "参数格式错误")
@@ -262,6 +295,8 @@ class Projects:
                 return self.update(item, name=name, board=board)
             if action == "copy":
                 return self.create(data.get("name"), key)
+            if action == "copy-shot":
+                return self.copy_shot(item, data)
             require(action == "delete", "未知项目操作")
             self.idle(key)
             if len(self.entries) == 1:

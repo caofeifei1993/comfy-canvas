@@ -72,6 +72,7 @@ export function jobInput(s, material) {
     throw Error('请检查上一幕的取帧和参考图数量');
   const { prompt, duration, method, seed, effects } = s;
   return {
+    shotId: s.id,
     prompt,
     duration,
     method,

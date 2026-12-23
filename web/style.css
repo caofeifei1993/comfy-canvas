@@ -1808,6 +1808,27 @@ dialog:has(#project-list) {
   font-size: 13px;
   color: #ced1d9;
 }
+.copy-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 18px;
+  padding: 12px 0;
+  text-align: center;
+  border-radius: 10px;
+  background: #16171b;
+  color: #b0b5bf;
+  font-size: 12px;
+}
+.copy-stats span + span {
+  border-left: 1px solid var(--line);
+}
+.copy-stats strong {
+  display: block;
+  font-size: 19px;
+  color: var(--lime);
+  font-weight: 600;
+}
+#project-form select,
 #project-form input {
   font-size: 15px;
   min-width: 0;

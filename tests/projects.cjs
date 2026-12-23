@@ -92,6 +92,12 @@ const legacy = {
     await loaded('旧画布');
     assert.equal(id(), original);
     await copiedMedia(original);
+    await copyShot(0);
+    assert.equal(await $('#copy-target option').count(), 1);
+    assert.equal(await $('#copy-target').inputValue(), '');
+    assert.ok(await $('#project-form input').isVisible());
+    await $('#project-form [type=button]').click();
+    assert.equal((await get('/api/projects')).projects.length, 1);
     await write('立即切换前的修改');
     await open();
     await $('[data-create]').click();
@@ -152,7 +158,72 @@ const legacy = {
     const index = await get('/api/projects');
     assert.equal(index.projects.length, 2);
     assert.equal(index.trash[0].id, clone);
+
+    async function copyShot(n) {
+      await $('#fit').click();
+      await $('.gen [data-do=menu]').nth(n).click();
+      await page.getByText('复制到其他项目', { exact: true }).click();
+      await $('#copy-target').waitFor();
+      assert.equal(await $('#copy-target option[value="' + id() + '"]').count(), 0);
+    }
+    await page.setViewportSize({ width: 1460, height: 930 });
+    await $('textarea').nth(1).fill('复制前的最新提示词');
+    await copyShot(1);
+    assert.deepEqual(await $('.copy-stats strong').allTextContents(), ['2', '1', '1', '1']);
+    assert.equal(await $('#copy-target').inputValue(), next);
+    const before = await get('/api/projects/' + original);
+    if (process.env.QA_DIR) await $('#modal').screenshot({ path: process.env.QA_DIR + '/copy.png' });
+    await confirm();
+    await page.getByText('打开并定位').waitFor();
+    assert.equal(id(), original);
+    assert.deepEqual(await get('/api/projects/' + original), before);
+    await page.getByText('打开并定位').click();
+    await loaded('项目乙');
+    await $('.upscale video').waitFor();
+    assert.equal(await $('.gen.selected textarea').inputValue(), '复制前的最新提示词');
+    assert.equal(await $('.gen textarea').first().inputValue(), '第二个项目独有');
+    assert.equal(await $('.gen').count(), 3);
+    assert.equal(await $('.frame-edge').count(), 1);
+    assert.equal(await $('.upscale-edge').count(), 1);
+    const { board } = await get('/api/projects/' + next);
+    const job = board.shots[1].job;
+    const upscale = board.upscalers[0].job;
+    assert.notEqual(job, video);
+    assert.notEqual(upscale, enhanced);
+    assert.equal(board.shots[2].frameLink.job, job);
+    assert.equal(board.shots[2].frameLink.source, board.shots[1].id);
+    assert.equal(board.shots[2].materialId, board.shots[1].materialId);
+    const records = (await get('/p/' + next + '/api/status')).jobs;
+    assert.equal(records.length, 2);
+    assert.equal(records.find((item) => item.id === upscale).sourceJob, job);
+    for (const [selector, media] of [
+      ['.result video', 'video/' + job],
+      ['.upscale video', 'enhanced/' + upscale],
+    ]) {
+      const src = await $(selector).getAttribute('src');
+      assert.equal(src, '/p/' + next + '/' + media + '.mp4');
+      const response = await page.request.get(origin + src, { headers: { Range: 'bytes=0-7' } });
+      assert.equal(response.status(), 206);
+      assert.equal((await response.body()).toString('ascii', 4), 'ftyp');
+    }
+    await page.setViewportSize({ width: 375, height: 810 });
+    await copyShot(1);
+    await $('#copy-target').selectOption('');
+    assert.deepEqual(await $('.copy-stats strong').allTextContents(), ['1', '1', '1', '1']);
+    assert.ok(await $('#modal').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    if (process.env.QA_DIR) await page.screenshot({ path: process.env.QA_DIR + '/copy-mobile.png' });
+    await confirm('镜头片段');
+    await page.getByText('留在原项目').click();
+    assert.equal(id(), next);
+    const dest = (await get('/api/projects')).projects.find((p) => p.name === '镜头片段');
+    assert.equal(dest.shots, 1);
+    assert.equal(dest.jobs, 2);
+    assert.equal((await get('/api/projects/' + dest.id)).board.upscalers.length, 1);
+    assert.deepEqual(await get('/api/projects/' + original), before);
     assert.deepEqual(errors, []);
+    console.log(
+      'PASS cross-project shot copy, upstream frame, independent video & upscale, new project, stay & focus',
+    );
     console.log(
       'PASS legacy draft, project switching, autosave, isolated assets/history, frame & upscale links, rename, clone, trash, restore and mobile',
     );

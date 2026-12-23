@@ -135,7 +135,8 @@ export async function openWorkspace(legacy) {
   // Old single-canvas servers return their normal status for this query.
   const index = await api('/api/status?projects=1');
   if (!index.projects) return null;
-  const requested = new URLSearchParams(location.search).get('project');
+  const query = new URLSearchParams(location.search);
+  const requested = query.get('project');
   const wanted = requested || read(RECENT);
   let id = index.projects.find((item) => item.id === wanted)?.id || index.default;
   if (index.original && !read(MIGRATED)) {
@@ -153,7 +154,7 @@ export async function openWorkspace(legacy) {
   history.replaceState(null, '', '?project=' + id);
   const sync = autosave(project);
   setTitle(project.name);
-  return { project, original: id === index.original, ...sync };
+  return { project, original: id === index.original, focus: id === requested && query.get('focus'), ...sync };
 }
 
 export function bindProjects(workspace, board, busy) {
@@ -167,11 +168,11 @@ export function bindProjects(workspace, board, busy) {
     if (busy()) throw Error('正在准备素材或提交任务，请稍后再切换项目');
     await flush();
   }
-  function go(id) {
+  function go(id, focus) {
     remember(RECENT, id);
     // Navigating discards DOM state, pending media callbacks and polling timers
     // together. Every outstanding request still points at the former project.
-    location.replace('/?project=' + id);
+    location.replace('/?project=' + id + (focus ? '&focus=' + encodeURIComponent(focus) : ''));
   }
   async function run(action) {
     if (working) return;
@@ -254,6 +255,77 @@ export function bindProjects(workspace, board, busy) {
       });
     };
   }
+
+  const stats = (counts) =>
+    `<div class="copy-stats">
+      <span><strong>${counts.shots}</strong>镜头</span>
+      <span><strong>${counts.assets}</strong>素材文件</span>
+      <span><strong>${counts.videos}</strong>原片</span>
+      <span><strong>${counts.enhanced}</strong>超分成片</span>
+    </div>`;
+
+  workspace.copyShot = (shot) =>
+    run(async () => {
+      // The untouched first project can still be showing a browser-only blank shot.
+      if (!project.board) {
+        workspace.save(board);
+        await flush();
+      }
+      const url = route(project.id) + '/copy-shot';
+      const payload = () => ({ shot: shot.id, revision: project.revision });
+      const [index, counts] = await Promise.all([api(apiRoot), api(url, { ...payload(), preview: true })]);
+      const targets = index.projects.filter((item) => item.id !== project.id);
+      const options = targets.map(
+        (item) =>
+          `<option value="${item.id}" ${item.busy ? 'disabled' : ''}>${esc(item.name)} · ${item.busy ? '任务中' : item.shots + ' 个镜头'}</option>`,
+      );
+      const upstream = counts.shots > 1 ? `包含取帧所需的 ${counts.shots - 1} 个上游镜头。` : '';
+      dialog(
+        '复制镜头 ' + String(shot.index).padStart(2, '0') + ' 到其他项目',
+        `<form id="project-form">
+        <label>目标项目<select aria-label="目标项目" id="copy-target">
+          ${options.join('')}<option value="">＋ 新建项目</option>
+        </select></label>
+        <label class="field" hidden>新项目名称<input aria-label="新项目名称" placeholder="输入项目名称" maxlength="48"></label>
+        ${stats(counts)}
+        <p class="detail">${upstream}保留素材和连线，原项目不变。复制后可独立编辑。</p>
+        <div class="row"><div class="spacer"></div><button type="button">取消</button>
+        <button class="primary">复制镜头</button></div>
+      </form>`,
+      );
+      const select = $('#copy-target');
+      const input = $('#project-form input');
+      const submit = $('#project-form .primary');
+      select.onchange = () => {
+        input.parentElement.hidden = !!select.value;
+        input.required = !select.value;
+        submit.textContent = select.value ? '复制镜头' : '新建并复制';
+      };
+      select.onchange();
+      $('#project-form [type=button]').onclick = () => modal.close();
+      $('#project-form').onsubmit = (event) => {
+        event.preventDefault();
+        run(async () => {
+          const target = targets.find((item) => item.id === select.value);
+          const result = await api(url, {
+            ...payload(),
+            ...(target
+              ? { target: target.id, targetRevision: target.revision }
+              : { name: input.value.trim() }),
+          });
+          dialog(
+            '复制完成',
+            `<div id="project-form">
+          <p class="detail">已复制到「${esc(result.name)}」。如果该项目已在其他窗口打开，请刷新查看。</p>
+          ${stats(result.copied)}
+          <div class="row"><div class="spacer"></div><button type="button">留在原项目</button>
+          <button class="primary">打开并定位</button></div></div>`,
+          );
+          $('#project-form [type=button]').onclick = () => modal.close();
+          $('#project-form .primary').onclick = () => run(() => go(result.id, result.focus));
+        });
+      };
+    });
 
   function rowHtml(item) {
     const current = item.id === project.id;
