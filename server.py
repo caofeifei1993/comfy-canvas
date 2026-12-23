@@ -19,6 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 import media
+from h3 import diagnostics
 from engine import Engine, ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
 
 WEB = ROOT / "web"
@@ -116,6 +117,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path in STATIC:
                 return self.file(STATIC[path])
+            if path == "/api/environment":
+                with engine.lock:
+                    busy = any(j["state"] in ACTIVE for j in engine.records.values())
+                return self.reply(dict(diagnostics.inspect(busy=busy), transfer=engine.transfers.status.copy()))
             if path == "/api/status":
                 return self.reply(engine.snapshot())
             if match := re.fullmatch(f"/assets/({ASSET_PATTERN})[.](png|mp4|wav)", path):
@@ -142,6 +147,14 @@ class Handler(BaseHTTPRequestHandler):
                 index = count - 1 if pick is None else min(pick, count - 1)
                 image = normalize_image(media.decode_frame(source, index), engine.assets, preserve=True)
                 return self.reply(dict(id=image["id"], index=index, count=count))
+            if path == "/api/models":
+                data = json.loads(self.rfile.read(n))
+                require(isinstance(data, dict) and set(data) == {"group"}, "仅支持清单中的模型组")
+                return self.reply(engine.start_download(data["group"]), 202)
+            if path == "/api/models/cancel":
+                self.rfile.read(n)
+                engine.transfers.stop()
+                return self.reply({"ok": True})
             if path == "/api/stop":
                 engine.stop_when_idle()
                 self.reply({"stopped": True})
@@ -242,7 +255,7 @@ def launch(port, stop=False, *, open_browser=True):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8796)
+    parser.add_argument("--port", type=int, default=os.getenv("FRAME_CANVAS_PORT", "8796"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--open", action="store_true")
     mode.add_argument("--background", action="store_true", help="在后台启动画布，不打开浏览器")

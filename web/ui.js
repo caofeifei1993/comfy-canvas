@@ -224,28 +224,121 @@ function lines(rows) {
     )
     .join('');
 }
-export function openStatus(status) {
-  dialog(
-    '本机运行状态',
-    lines([
-      ['推理引擎', 'ComfyUI · MiniMax H3'],
-      ['服务地址', '127.0.0.1:8197'],
-      ['Ref2VA · Pika 6 步', status.refReady ? '文件齐全' : '权重未就绪'],
-      [
-        '超分权重',
-        (status.upscaleModels || []).map((k) => (k === 'anime' ? '动漫' : '通用')).join('、') || '未就绪',
-      ],
-      ['可用空间', status.free !== undefined ? status.free + ' GiB' : '未知'],
-      ['输出格式', 'MP4 · 864 × 480 · 24 fps'],
-    ]) +
-      '<p class="detail">' +
-      esc(
-        status.error ||
-          '本机服务按需启动，每次只处理一个镜头。编码、采样、音频和视频解码完成后，自动合成带原声的 MP4。',
-      ) +
-      '</p>' +
-      '<p class="detail">生成前会核对模型与节点。任务文件保存在画布的 data/jobs 目录。</p>',
-  );
+function amount(bytes) {
+  return bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(2) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB';
+}
+
+export function openStatus() {
+  dialog('环境与模型', '<section id="setup"><p class="detail">正在检查本机配置…</p></section>');
+  const root = $('#setup');
+  const visible = () => modal.open && root.isConnected;
+  let timeout, stopping = false;
+  modal.addEventListener('close', () => clearTimeout(timeout), { once: true });
+
+  function confirmation(group) {
+    root.innerHTML =
+      '<h3>' + esc(group.label) + '</h3><p class="detail">以下文件合计 ' + amount(group.bytes) +
+      '。将从模型发布源下载到本机，并校验 SHA-256。下载期间暂停新任务，关闭面板后下载会继续。</p>' +
+      '<ul>' + group.missing.map((file) => '<li>' + esc(file) + '</li>').join('') + '</ul>' +
+      '<div class="row"><button data-back>返回</button><div class="spacer"></div>' +
+      '<button class="primary" data-confirm>确认下载</button></div>';
+    root.querySelector('[data-back]').onclick = refresh;
+    root.querySelector('[data-confirm]').onclick = async (event) => {
+      event.currentTarget.disabled = true;
+      root.querySelector('[data-back]').disabled = true;
+      try {
+        await api('/api/models', { group: group.id });
+      } catch (err) {
+        if (visible()) {
+          root.querySelector('[data-back]').disabled = false;
+          root.querySelector('[data-confirm]').disabled = false;
+          root.querySelector('p').textContent = err.message;
+        }
+        return;
+      }
+      if (visible()) refresh();
+    };
+  }
+
+  function render(info) {
+    const t = info.transfer;
+    const running = t.state === 'running';
+    if (!running) stopping = false;
+    const pathsOpen = root.querySelector('details.paths')?.open;
+    const infoOpen = root.querySelector('.setup-notice details')?.open;
+    const issues = [...info.issues];
+    if (info.upscaleMissing.length) issues.push('超分缺少 ' + info.upscaleMissing.join('、'));
+    const machine = info.platform + (info.memory ? ' · ' + info.memory + ' GiB 内存' : '');
+    const details = '<details class="paths"><summary>查看服务和目录</summary><p class="detail">ComfyUI · 127.0.0.1:8197<br>' +
+      esc(info.comfy) + '<br>模型目录<br>' + esc(info.models) + '</p></details>';
+    const needsInstall = issues.some((item) => /缺少|未找到 ComfyUI|超分缺少/.test(item));
+    const notice = issues.length
+      ? '<div class="setup-notice">' + (needsInstall
+        ? '<b>请双击项目里的「安装环境.command」</b><br>完成后先停止画布，再重新启动。可提前选择要下载的模型。'
+        : esc(issues[0])) + (needsInstall || issues.length > 1
+          ? '<details><summary>检测详情 · ' + issues.length + ' 项</summary><ul>' +
+            issues.map((item) => '<li>' + esc(item) + '</li>').join('') + '</ul></details>' : '') + '</div>'
+      : '<p class="detail">生成依赖初检通过。生成前会再次校验所选模型。</p>';
+    const progress = running
+      ? '<div class="transfer"><div class="row"><b>' + esc(t.stage) + '</b><div class="spacer"></div>' +
+        '<button data-stop>停止下载</button></div><progress ' +
+        (t.total ? 'value="' + t.received + '" max="' + t.total + '"' : '') + '></progress>' +
+        '<div class="detail">' + (t.total ? amount(t.received) + ' / ' + amount(t.total) + '<br>' : '') +
+        esc(t.file || '') + '</div></div>'
+      : t.message ? '<p class="setup-notice ' + (t.state === 'done' ? 'complete' : '') + '">' + esc(t.message) + '</p>' : '';
+    const rows = info.groups.map((g) =>
+      '<div class="row line"><div><b>' + esc(g.label) + '</b><div class="detail">' +
+      (g.missing.length ? '缺 ' + g.missing.length + ' 个文件 · ' + amount(g.bytes) : g.count + ' 个文件大小匹配') +
+      '</div></div><div class="spacer"></div>' +
+      (g.missing.length ? '<button data-group="' + esc(g.id) + '"' + (running ? ' disabled' : '') + '>下载</button>'
+                        : '<span class="complete">已安装</span>') + '</div>'
+    ).join('');
+    root.innerHTML =
+      '<div class="row"><b>' + esc(machine) + '</b><div class="spacer"></div>' +
+      '<button data-refresh' + (running ? ' disabled' : '') + '>重新检测</button></div>' +
+      '<p class="detail">Python ' + esc(info.python) + ' · 可用空间 ' + info.free + ' GiB</p>' +
+      notice + details + progress + '<h3>选择模型</h3><p class="detail">按需选择一组即可。共用文件只下载一次，预留 9 GiB 工作空间。</p>' +
+      rows;
+    root.querySelector('.paths').open = !!pathsOpen;
+    if (infoOpen && root.querySelector('.setup-notice details')) root.querySelector('.setup-notice details').open = true;
+    root.querySelector('[data-refresh]').onclick = refresh;
+    for (const button of root.querySelectorAll('[data-group]')) {
+      button.onclick = () => confirmation(info.groups.find((g) => g.id === button.dataset.group));
+    }
+    if (running) {
+      const stop = root.querySelector('[data-stop]');
+      function stopLabel() {
+        stop.disabled = stopping;
+        stop.textContent = stopping ? '正在停止…' : '停止下载';
+      }
+      stopLabel();
+      stop.onclick = async () => {
+        stopping = true;
+        stopLabel();
+        try {
+          await api('/api/models/cancel', {});
+        } catch (err) {
+          stopping = false;
+          stopLabel();
+          root.querySelector('.transfer .detail').textContent = err.message;
+        }
+      };
+      timeout = setTimeout(refresh, 1200);
+    }
+  }
+
+  async function refresh() {
+    clearTimeout(timeout);
+    try {
+      const info = await api('/api/environment');
+      if (visible()) render(info);
+    } catch (err) {
+      if (!visible()) return;
+      root.innerHTML = '<p class="detail">' + esc(err.message) + '</p><button>重试</button>';
+      root.querySelector('button').onclick = refresh;
+    }
+  }
+  refresh();
 }
 export function openHelp() {
   dialog(

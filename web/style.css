@@ -167,6 +167,13 @@ header > .bar {
   font-size: 12px;
   color: #bcc4c0;
 }
+.setup-label {
+  font-style: normal;
+  white-space: nowrap;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  color: var(--blue);
+}
 .led {
   height: 7px;
   width: 7px;
@@ -929,6 +936,7 @@ dialog p + p {
   margin-top: 12px;
 }
 @media (max-width: 900px) {
+  .setup-label,
   #saved,
   .hint {
     display: none;
@@ -1704,4 +1712,62 @@ dialog p + p {
   .rail {
     right: 5px;
   }
+}
+
+/* Local setup and model catalog */
+dialog:has(#setup) {
+  width: min(490px, 94vw);
+}
+#setup {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+#setup h3 {
+  margin: 18px 0 4px;
+  font-size: 15px;
+}
+#setup .detail {
+  margin-top: 4px;
+  font-size: 12px;
+}
+#setup summary {
+  cursor: pointer;
+  color: var(--blue);
+  margin-top: 10px;
+  font-size: 12px;
+}
+#setup ul {
+  padding-left: 18px;
+  margin: 10px 0 14px;
+  font-size: 12px;
+}
+#setup button {
+  font-size: 13px;
+  padding: 7px 11px;
+}
+#setup button:not(.primary) {
+  background: #ffffff0b;
+  border: 1px solid var(--line);
+}
+#setup button:not(.primary):hover {
+  background: #ffffff1c;
+}
+#setup .setup-notice,
+#setup .transfer {
+  padding: 11px 13px;
+  margin: 12px 0;
+  border-radius: 11px;
+  font-size: 13px;
+  background: #ffffff07;
+}
+#setup .setup-notice {
+  color: #ffd194;
+}
+#setup .complete {
+  color: var(--lime);
+  font-size: 12px;
+}
+#setup progress {
+  accent-color: var(--lime);
+  width: 100%;
 }

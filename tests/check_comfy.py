@@ -7,10 +7,13 @@ import tempfile
 import time
 from urllib.request import build_opener, ProxyHandler
 
-root = Path.home() / ".codex/skills/h3-comfy"
-graphs = json.loads((root / "scripts/四阶段基准.json").read_text())
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from h3.graphs import BASE as graphs
+from h3.launcher import command, environment, COMFY
+
 expected = {n["class_type"] for g in graphs.values() for n in g.values()}
-expected.update(["MiniMaxH3AddGuide","ImageCrop","LoadImage","ManualSigmas","LoraLoaderModelOnly","MiniMaxH3SigmaShift"])
+expected.update(["MiniMaxH3ReferenceToVideo","MiniMaxH3AddGuide","ImageCrop","LoadImage","ManualSigmas","LoraLoaderModelOnly","MiniMaxH3SigmaShift"])
 api = build_opener(ProxyHandler({}))
 def get(route):
     with api.open("http://127.0.0.1:8197/" + route, timeout=15) as res:
@@ -21,7 +24,7 @@ with socket.socket() as sock:
 with tempfile.TemporaryDirectory() as tmp:
     log = Path(tmp) / "server.log"
     with log.open("wb") as out:
-        p = subprocess.Popen(["/bin/zsh", "-f", str(root/"assets/tools/server.sh"), tmp], stdout=out, stderr=out)
+        p = subprocess.Popen(command(tmp), cwd=COMFY, env=environment(), stdout=out, stderr=out)
         try:
             for i in range(150):
                 if p.poll() is not None:

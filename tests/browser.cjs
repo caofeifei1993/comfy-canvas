@@ -21,6 +21,25 @@ const asset = process.argv[3];
       headers: { Origin: 'https://example.invalid', 'X-Canvas': '1' },
     });
     assert.equal(action.status(), 400);
+    const badGroup = await page.request.post(url + '/api/models', {
+      data: { group: 'ref2va', url: 'https://example.invalid' },
+      headers: { 'X-Canvas': '1' },
+    });
+    assert.equal(badGroup.status(), 400);
+    await $('#status').click();
+    await $('#setup [data-group=ref2va]').click();
+    assert.equal(await $('#setup li').count(), 6);
+    assert.match(await $('#setup p').textContent(), /40\.66 GiB/);
+    assert.equal((await (await page.request.get(url + '/api/environment')).json()).transfer.state, 'idle');
+    await $('#setup [data-confirm]').click();
+    await $('#setup progress').waitFor();
+    await $('#dismiss').click();
+    await $('#status').click();
+    await $('#setup [data-stop]').click();
+    await page.getByText('模拟下载已停止').waitFor();
+    assert.equal((await (await page.request.get(url + '/api/status')).json()).jobs.length, 0);
+    await $('#dismiss').click();
+    console.log('PASS · 环境检测、下载清单、二次确认、模拟进度与取消');
     await $('#rename').click();
     await $('#body input').fill('静夜');
     await $('#body .primary').click();

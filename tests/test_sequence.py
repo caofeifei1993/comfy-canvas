@@ -60,7 +60,9 @@ def run(tmp):
         pass
     # Exercise both routes with a detached in-memory queue and a fake child command only.
     import queue
+    from h3.downloads import Transfers
     engine = Engine.__new__(Engine)
+    engine.transfers = Transfers()
     engine.records, engine.jobs, engine.lock = dict(entries), jobs, threading.RLock()
     engine.pending, engine.closing = queue.Queue(), False
     with patch("upscale.available", return_value=["general"]):
@@ -118,7 +120,6 @@ def run(tmp):
                     assert e.code==400
             print("PASS exact frame, tail, lower and upper bounds, read-only PNG preview", flush=True)
             env=os.environ.copy()
-            env.setdefault("NODE_PATH",str(Path.home()/".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules"))
             sp.run(["node",str(ROOT/"tests/sequence.cjs"),url,asset,last["id"]],check=True,env=env,timeout=90)
             sp.run(["node",str(ROOT/"tests/upscale-node.cjs"),url,asset],check=True,env=env,timeout=90)
         finally:
@@ -128,4 +129,5 @@ def run(tmp):
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        run(Path(tmp))
+        with patch("upscale.upscale_missing",return_value=[]):
+            run(Path(tmp))

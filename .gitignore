@@ -16,3 +16,10 @@ node_modules/
 *.mp4
 *.mov
 *.wav
+.runtime/
+*.part
+*.download
+*.latent
+*.pt
+*.onnx
+.ruff_cache/

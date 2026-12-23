@@ -1,0 +1,2 @@
+# Canvas UI only. The optional generation environment is installed by manage.py.
+Pillow>=10.1,<14

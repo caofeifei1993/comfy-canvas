@@ -812,7 +812,7 @@ function generationButton(s) {
   const waiting = isRef(s) && status.refReady === false;
   const hint =
     status.refProgress == null
-      ? 'Ref2VA 权重未就绪'
+      ? '请点顶部状态下载模型'
       : status.refProgress >= 100
         ? '正在核对权重'
         : '权重下载 ' + status.refProgress + '%';
@@ -1395,7 +1395,7 @@ async function poll() {
     board.shots.forEach(frames.watch);
     if (!drawer.hidden) showRecords();
   } catch (err) {
-    status.error = err.message;
+    status = { ...status, error: err.message, disconnected: true };
   } finally {
     polling = false;
   }
@@ -1406,9 +1406,10 @@ async function poll() {
   $('#count').textContent = count;
   $('#count').hidden = !count;
   $('#status').className = status.error ? 'warn' : 'ready';
-  $('#status span').textContent = status.error ? '连接异常' : count ? '正在生成' : 'ComfyUI 就绪';
+  $('#status span').textContent = status.disconnected ? '连接异常' : status.downloading
+    ? '模型下载中' : status.error ? '环境待配置' : count ? '正在生成' : 'ComfyUI 就绪';
 }
-$('#status').onclick = () => openStatus(status);
+$('#status').onclick = openStatus;
 $('#help').onclick = openHelp;
 $('#rename').onclick = () =>
   ask(

@@ -2,23 +2,67 @@
 
 Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连到镜头，填写提示词，通过本机 ComfyUI 工作流生成视频。素材可供多个镜头共用，成片可以取帧续接下一幕，也可以单独连接 2× 或 4× 超分节点。
 
-## 运行前准备
+## 新电脑快速开始
 
-仓库包含浏览器画布、Python 服务、工作流适配代码、启动脚本和测试。**实际生成视频还需要单独配置本机 H3 执行脚本、ComfyUI 和模型权重。** 画布和模型服务都只监听本机地址。
+**下载本仓库后无需安装 Codex、H3 技能或 ComfyUI Desktop。** 工作流编译、任务校验、四阶段执行器和条件缓存节点随项目提供。首次配置需要联网安装运行环境和下载自己要用的模型，权重不随源码发布。
 
-| 组件 | 默认路径或依赖 |
-| --- | --- |
-| 启动环境 | macOS、zsh、`~/ComfyUI-Installs/ComfyUI/standalone-env/bin/python`、Pillow、FFmpeg、FFprobe |
-| H3 执行脚本 | `~/.codex/skills/` 下的 `h3-film`、`h3-comfy`、`h3-previs`。入口为 `h3-film/scripts/film.py` 和 `h3-comfy/scripts/单镜.py`，这些外部脚本未随仓库发布 |
-| 模型与素材 | `~/ComfyUI-Shared/models/` 存放模型，运行时的素材和任务保存在项目内的 `data/`，均不纳入版本管理 |
-| 可选超分 | PyTorch、NumPy、Pillow、Spandrel 及 Real-ESRGAN 权重 |
+完整生成环境支持 **Apple Silicon Mac 和 macOS 14 或更高版本**。使用 Python 3.11–3.13，推荐 3.13。需要 Git、FFmpeg 和 FFprobe。安装脚本可通过已有的 Homebrew 补装 Python 和 FFmpeg。没有 Homebrew 时，可先自行安装这些工具。若系统的 Git 提示缺少命令行工具，请先完成 macOS 提示的安装。
+
+1. [下载源码 ZIP](https://github.com/caofeifei1993/comfy-canvas/archive/refs/heads/main.zip) 并解压到可写目录，或用 Git 克隆仓库。请先选好存放位置，安装后移动目录可能需要重建虚拟环境。
+2. 双击 **安装环境.command**。脚本在项目的 `.venv/` 安装 Python 包，下载固定版本的 ComfyUI 和三个扩展到 `.runtime/ComfyUI/`，并为项目内的 GGUF 加载器添加 Qwen3-VL 视觉投影适配。重复安装会复用版本匹配的目录。不会自动下载模型、启动推理或修改其他 ComfyUI 安装。
+3. 双击 **启动画布.command**。点击画布顶部的 **环境与模型**（窄屏点击状态指示灯），先选一个模型组，查看缺失清单后确认下载。也可以双击 **下载模型.command**，输入对应序号并确认。下载完成后选择相同的生成模式和采样方案。
+4. 双击 **检查环境.command** 可查看系统、内存、Python 依赖、FFmpeg、节点、端口、磁盘和模型状态。启动画布时也会自动检查。若之前只打开过画布，完整安装后请先双击 **停止画布.command**，再重新启动。
+
+只想体验画布时可以直接双击「启动画布.command」。若当前 Python 缺少 Pillow，启动器会先安装轻量环境。素材整理和镜头连线无需模型。视频、音频处理与取帧仍需 FFmpeg 和 FFprobe。只有手动提交生成或超分任务才会开始推理。
+
+若 ZIP 解压后脚本没有执行权限，可在终端进入项目目录后运行 `chmod +x *.command`。如 macOS 提示无法验证脚本，请先确认下载来源并检查脚本内容。也可以从终端按顺序运行 `zsh 安装环境.command` 和 `zsh 启动画布.command`。
+
+## 模型选择与空间
+
+下面是从空目录开始时的模型大小。Ref2VA 与图生视频共用 Qwen3-VL、视觉投影和两个 VAE，切换方案只需补齐缺失文件。**单个视频方案约 40.66 GiB**，下载器另为工作文件预留 9 GiB。安装环境、上传素材、阶段缓存和成片也会占用空间。内存占用随素材和镜头时长变化，环境初检只检查配置，不代表本机一定能完成推理。
+
+| 模型组 | 用途 | 空目录下载量 |
+| --- | --- | ---: |
+| `ref2va` | 图片、视频、音频参考，包含专用 Pika 6 步 | 40.66 GiB |
+| `turbo8`、`pika6`、`turbo4` | 图生视频的三种采样方案，按需选一组 | 每组约 40.66 GiB |
+| `effects` | 5 个可选风格与运镜 LoRA | 600.2 MiB |
+| `upscale` | Real-ESRGAN 通用与动漫视频超分 | 7.0 MiB |
+| `all` | 上述模型去重后共 17 个文件 | 66.25 GiB |
+
+- 默认位置为 `~/ComfyUI-Shared/models/`。自定义共享根目录可设 `FRAME_SHARED_DIR`，其下应包含 `models/` 与 `input/`。如果已有符合清单的模型，放在相应子目录即可复用。不要在路径末尾重复添加 `models`。
+- 状态页按文件大小快速检查。下载器和任务执行器会进一步核对 SHA-256。发现同名错误文件会停止并提示，请先移走错误文件。下载临时文件以 `.part` 结尾。网络中断或手动停止后重新选择同一组即可续传，下载源不支持续传时会重新下载该文件。关闭网页不会停止后台下载。
+- 下载文件来自 Hugging Face 或 GitHub Releases。可设置 `HF_ENDPOINT` 指向可信、兼容 Hugging Face 的 HTTPS 镜像。源码清单固定了版本与摘要，镜像仍需通过相同校验。请先阅读相应模型和扩展的上游许可。
+- 默认优先使用项目内运行环境。未安装时可自动识别 `~/ComfyUI-Installs/ComfyUI/` 下兼容的旧环境。高级用户可用 `FRAME_COMFY_DIR` 指定含 `main.py` 的兼容目录，需要具备同样的扩展与 GGUF 适配。环境变量应在同一终端中设置后运行脚本，已启动的后台服务需重启。
+- 环境安装和模型下载分别进行。安装脚本会访问 GitHub 和 Python 包源。画布只监听本机地址，网页只能选择清单内的模型组，无法传入下载地址、目标路径或安装命令。
+
+### 常用终端命令
+
+```zsh
+# 在项目目录中安装或检查
+./安装环境.command
+./检查环境.command
+
+# 仅查看 Ref2VA 所需文件，不下载
+./下载模型.command ref2va --plan
+
+# 明确指定组名会直接开始下载并校验
+./下载模型.command ref2va
+
+# 只校验文件摘要，不加载模型
+.venv/bin/python -B manage.py verify ref2va
+
+# 后台运行，不自动打开浏览器
+./启动画布.command --background
+./停止画布.command
+```
 
 ## 项目来源与致谢
 
-本仓库从 Frame 本地项目导入，未确认有直接 Fork 的上游画布仓库。以下是所使用的组件与工作流参考。
+本仓库从 Frame 本地项目导入，未确认有直接 Fork 的上游画布仓库。项目中的 `fl2va.py`、`ref2va.py` 和 [h3/](h3/) 整合了原本分散在 h3-film、h3-comfy 和 h3-previs 中的必要逻辑，可独立使用。
 
 - [Comfy-Org/ComfyUI](https://github.com/Comfy-Org/ComfyUI) 提供本地推理服务。Pika 6 步的采样设置参考官方工作流 [FL2VA](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/video_pika_h3_flex_fl2va.json) 和 [Ref2VA](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/video_pika_h3_flex_ref2va.json)。
-- [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) 提供模型和 LoRA。画布通过本机执行脚本分阶段完成编码、采样、音频解码和视频解码。
+- [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) 提供 H3 和加速 LoRA。文本与视觉编码使用 [nif0/Qwen3-VL-32B-Instruct-MiniMax-H3-GGUF](https://huggingface.co/nif0/Qwen3-VL-32B-Instruct-MiniMax-H3-GGUF)。各模型来源和版本见 [模型清单](h3/models.json) 与 [LoRA 清单](h3/loras.json)。
+- 安装器使用 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)、[ComfyUI-SolAttn-MPS](https://github.com/yshenaw/ComfyUI-SolAttn-MPS) 和 [ComfyUI-AppleSilicon-FP8](https://github.com/pawel-mazurkiewicz/ComfyUI-AppleSilicon-FP8)。固定提交及本项目应用的适配见 [安装脚本](h3/install.py)。使用 PyTorch 注意力路径，未启用可选的 Flash Attention 和编译型 Metal 加速内核。
 - 视频超分使用 [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) 的模型权重，通过 [Spandrel](https://github.com/chaiNNer-org/spandrel) 加载。
 - 界面使用 [Lucide](https://github.com/lucide-icons/lucide) 图标，保留了 [Lucide 和 Feather 的许可声明](LUCIDE-LICENSE.txt)。
 
@@ -111,32 +155,21 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 | `data/jobs/<任务编号>/H3/记录/` | 各阶段 ComfyUI 任务号、历史和服务日志 |
 | `data/server.log` | 画布服务启动日志 |
 
-画布端口为 8796。点击顶栏状态可查看本机情况。ComfyUI 在 8197 端口按需启动，编码、采样、音频解码、视频解码各用一个独立进程。如果 8197 被占用，画布会保留已有进程并提示稍后再试。每个阶段开始前需要超过 9 GiB 可用空间。
+画布端口默认为 8796，可通过 `FRAME_CANVAS_PORT` 更改，启动和停止时使用相同的值。点击顶栏状态可查看本机情况。ComfyUI 在 8197 端口按需启动，编码、采样、音频解码、视频解码各用一个独立进程。如果 8197 被占用，画布会保留已有进程并提示稍后再试。每个阶段开始前需要超过 9 GiB 可用空间。
 
 执行器会把带有 `Canvas_` 唯一前缀的输入图、条件和中间结果写入 `~/ComfyUI-Shared/input` 和 `~/ComfyUI-Shared/models/embeddings`。任务目录还会保留运行缓存，长期使用需留意磁盘空间。异常中断后不会自动重新提交。请先检查记录，确定任务状态后再复用。
 
 ## 维护与验证
 
-前端资源位于 `web/`。浏览器测试需要 Node.js、Playwright 和 Chrome。若已在本地安装 Playwright，可直接执行下方的 Node.js 命令。
-
-在项目目录可单独执行连线测试。测试拦截全部请求，使用虚拟素材和独立的浏览器存储，无需启动画布服务或模型。
+下列检查使用临时目录、模拟下载响应和合成素材。浏览器检查需要 Node.js、Playwright 和 Chrome。运行画布本身不依赖 Node.js。测试以色条、测试音和普通图像缩放代替推理，不会加载模型或提交 ComfyUI 生成任务。
 
 ```zsh
+# 使用与双击启动相同的 Homebrew 搜索路径
+source ./bootstrap.zsh
+.venv/bin/python -B -m unittest discover -s tests
 node tests/connections.cjs
+.venv/bin/python -B tests/test_sequence.py
+.venv/bin/python -B tests/test_browser.py
 ```
 
-选帧与超分管线测试使用临时目录和合成视频，普通缩放代替神经网络，不加载模型，不向本地画布提交任务。
-
-```zsh
-"$HOME/ComfyUI-Installs/ComfyUI/standalone-env/bin/python" -B tests/test_sequence.py
-```
-
-在项目目录可以执行以下检查。前三项使用临时目录，浏览器测试用 Chrome 和 Playwright，以色条和测试音替代 GPU 推理。第四项短暂启动独立 ComfyUI，只读检查节点和队列。四项均不会提交模型生成任务。
-
-```zsh
-PYTHON="$HOME/ComfyUI-Installs/ComfyUI/standalone-env/bin/python"
-"$PYTHON" -B tests/test_engine.py
-"$PYTHON" -B tests/test_ref.py
-"$PYTHON" -B tests/test_browser.py
-"$PYTHON" -B tests/check_comfy.py
-```
+可选的 `.venv/bin/python -B tests/check_comfy.py` 会短暂启动独立的 ComfyUI，读取节点注册表和队列，再关闭进程。它不属于上述离线测试。

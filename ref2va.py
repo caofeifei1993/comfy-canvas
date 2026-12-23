@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -12,17 +11,11 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 
-HOME = Path.home()
-SHARED = HOME / "ComfyUI-Shared"
-RUNNER = HOME / ".codex/skills/h3-comfy/scripts"
+from h3 import catalog, runner
+from h3.paths import SHARED
+
 MODEL = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 LORA = "pika_h3_flex_ref2va_v1_bf16.safetensors"
-# Comfy-Org/MiniMax-H3, revision 4b53a35191437de05370da548e59aeabe2a5a09a.
-WEIGHTS = {
-    "diffusion_models/"+MODEL: (20970379616, "9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779"),
-    "loras/"+LORA: (1956172304, "de3745ceb7d8d5c20898dd8fa3a05f1c0b00089ccd55297b2a8bab95c766b0e0"),
-}
-PROJECTOR = "text_encoders/Qwen3-VL-32B-Instruct-MiniMax-H3-L0-49-mmproj-F32.gguf"
 
 
 def need(ok, message):
@@ -31,9 +24,7 @@ def need(ok, message):
 
 
 def missing_weights():
-    models = SHARED / "models"
-    return [name for name, (size, _) in WEIGHTS.items()
-            if not (models / name).is_file() or (models / name).stat().st_size != size]
+    return [name for name in catalog.GROUPS["ref2va"] if not catalog.installed(name)]
 
 
 def sources(plan):
@@ -160,22 +151,11 @@ def verify_condition(path, refs):
             need(item[field]["__tensor__"] in header, "参考素材缺少编码张量")
 
 
-def check_models(h, extras):
-    # Reuse installed encoder/VAEs, never require FL2VA acceleration weights for Ref2VA.
-    models = {name: pair for name, pair in WEIGHTS.items()}
-    for group in ("text_encoders","vae"):
-        for name,size in h.types[group]:
-            models[group+"/"+name] = (size, None)
-    models[PROJECTOR] = (2381088416, None)
-    for effect in extras:
-        row = h.DB[effect["id"]]
-        models["loras/"+row["file"]] = (row["size"],row["sha256"])
-    for rel, (size, sha) in models.items():
-        path = SHARED/"models"/rel
-        need(path.is_file() and path.stat().st_size==size, "缺失或大小不符 "+rel)
-        if sha:
-            need(h.digest(path)==sha, "权重摘要不符 "+rel)
-    return models
+def check_models(extras):
+    effects = [row["id"] for row in extras]
+    catalog.check_files("ref2va", effects, verify=True)
+    return {k: (catalog.FILES[k]["size"], catalog.FILES[k]["sha256"])
+            for k in catalog.required("ref2va", effects)}
 
 
 def execute(folder, graphs, receipt, runner):
@@ -183,7 +163,7 @@ def execute(folder, graphs, receipt, runner):
     h = runner.h
     logs = folder/"记录"
     need(not logs.exists(), "任务已开始过，请查看记录，避免重复投递")
-    models = check_models(h,receipt["loras"])
+    models = check_models(receipt["loras"])
     logs.mkdir()
     runner.record(logs/"版本.json", dict(job=receipt,weights=models))
     for ref in receipt["references"]:
@@ -217,8 +197,6 @@ def main():
     args = parser.parse_args()
     need((args.action=="执行")==args.run, "执行需要明确传入 --run")
     sys.dont_write_bytecode=True
-    sys.path.insert(0,str(RUNNER))
-    import 单镜 as runner
     h = runner.h
     folder = args.folder.resolve()
     plan = h.load(folder/"镜头表.json")

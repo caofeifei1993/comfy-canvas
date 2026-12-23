@@ -1,0 +1,8 @@
+# Matched Apple Silicon versions, in addition to the pinned ComfyUI requirements
+torch==2.13.0
+torchvision==0.28.0
+gguf==0.19.0
+spandrel==0.4.2
+numpy>=1.25
+sentencepiece
+protobuf

@@ -11,21 +11,21 @@ import re
 import secrets
 import shutil
 import signal
-import socket
 import subprocess as sp
 import sys
 import threading
 import time
 import uuid
 
+from h3 import catalog, diagnostics
+from h3.downloads import Transfers
 import media
 import ref2va
 import upscale
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 ROOT = Path(__file__).resolve().parent
-FILM = Path.home() / ".codex/skills/h3-film/scripts/film.py"
-SHARED = Path.home() / "ComfyUI-Shared"
+FL2VA = ROOT / "fl2va.py"
 METHODS = ("turbo8", "pika6", "turbo4")
 EFFECTS = ("paint", "cel", "anime", "camera", "grade")
 STAGES = ("encode", "sample", "audio", "decode")
@@ -160,7 +160,7 @@ def prepare(folder, job, assets):
                 audio="", shots=[shot])
     path = folder / "镜头表.json"
     write_json(path, plan)
-    return [sys.executable, "-B", str(FILM)], [str(path), "S01", str(folder / "H3"),
+    return [sys.executable, "-B", str(FL2VA)], [str(path), "S01", str(folder / "H3"),
                                                 "--method", job["method"]]
 
 
@@ -183,46 +183,18 @@ def mux(folder, seconds, run):
             "合成结果的音画时长不符，原片已保留")
 
 
-def port_busy():
-    with socket.socket() as sock:
-        sock.settimeout(0.3)
-        return sock.connect_ex(("127.0.0.1", 8197)) == 0
-
-
-def weight_progress(data):
-    """Report partial bytes separately from fully installed files."""
-    folder = data / "download"
-    if not folder.is_dir():
-        return None
-    total = sum(size for size, _ in ref2va.WEIGHTS.values())
-    received, temporary = 0, False
-    for rel, (size, _) in ref2va.WEIGHTS.items():
-        installed = SHARED / "models" / rel
-        if installed.is_file() and installed.stat().st_size == size:
-            received += size
-            continue
-        downloaded = 0
-        for path in folder.glob(installed.name+".*"):
-            if not re.fullmatch(r"[.](?:part|[0-9]+(?:[.]tmp)?)", path.name[len(installed.name):]):
-                continue
-            try:
-                downloaded += path.stat().st_size
-                temporary = True
-            except FileNotFoundError:
-                continue
-        received += min(size, downloaded)
-    return int(100*received/total) if temporary else None
-
-
-def preflight(data):
-    for path in [FILM, SHARED, FILM.parents[2]/"h3-comfy/scripts/单镜.py",
-                 Path.home()/"ComfyUI-Installs/ComfyUI/standalone-env/bin/python"]:
-        require(path.exists(), f"找不到 {path}")
-    for tool in ["ffmpeg", "ffprobe"]:
-        require(shutil.which(tool), f"找不到 {tool}")
-    require(min(shutil.disk_usage(p).free for p in [data, SHARED]) > 9*1024**3,
-            "可用空间不足 9 GiB，请释放磁盘空间")
-    require(not port_busy(), "本机 8197 端口已有服务在运行，请等它结束再生成")
+def preflight(data, job=None, *, queued=False):
+    issues = diagnostics.problems()
+    require(not issues, "请打开「环境与模型」 " + "，".join(issues[:2]))
+    require(diagnostics.free_gib(data) > 9, "可用空间不足 9 GiB，请释放磁盘空间")
+    if not queued:
+        require(not diagnostics.occupied(), "本机 8197 端口已有服务在运行，请等它结束再生成")
+    if job:
+        route = "ref2va" if job["mode"] == "ref2va" else job["method"]
+        catalog.check_files(route, job["effects"])
+    else:
+        require(any(all(map(catalog.installed, catalog.GROUPS[key]))
+                    for key in ("ref2va", *METHODS)), "请在「环境与模型」下载所需模型")
 
 
 class Cancelled(Exception):
@@ -241,6 +213,7 @@ class Engine:
         self.lock = threading.RLock()
         self.records = {}
         self.closing = False
+        self.transfers = Transfers()
         self.pending = queue.Queue()
         for path in self.jobs.glob("*/job.json"):
             job = read_json(path)
@@ -259,20 +232,25 @@ class Engine:
             job.update(changes)
             write_json(self.jobs / job["id"] / "job.json", job)
 
+    def start_download(self, group):
+        with self.lock:
+            require(not self.closing, "服务正在关闭")
+            require(not any(j["state"] in ACTIVE for j in self.records.values()), "请等待当前任务结束再下载")
+            return self.transfers.start(group)
+
     def stop_when_idle(self):
         with self.lock:
+            require(self.transfers.status["state"] != "running", "请先在「环境与模型」停止下载")
             require(not any(j["state"] in ACTIVE for j in self.records.values()),
                     "还有任务运行或排队，请等生成完成或在画布中停止任务后再关闭。")
             self.closing = True
 
     def add(self, params):
         job = make_job(params, self.assets)
-        if job["mode"] == "ref2va":
-            require(not ref2va.missing_weights(), "Ref2VA 权重尚未就绪，请检查模型下载或文件大小")
         with self.lock:
             require(not self.closing, "服务正在关闭")
-            if not any(j["state"] in ACTIVE for j in self.records.values()):
-                preflight(self.data)
+            require(self.transfers.status["state"] != "running", "请等待模型下载完成")
+            preflight(self.data, job, queued=any(j["state"] in ACTIVE for j in self.records.values()))
             (self.jobs / job["id"]).mkdir()
             self.change(job)
             self.records[job["id"]] = job
@@ -285,6 +263,7 @@ class Engine:
         upscale.validate(preset)
         with self.lock:
             require(not self.closing, "服务正在关闭")
+            require(self.transfers.status["state"] != "running", "请等待模型下载完成")
             src = self.records.get(key)
             require(src and src["state"] == "done", "请先完成视频生成")
             require(not any(j.get("sourceJob") == key and j["state"] in ACTIVE
@@ -333,8 +312,13 @@ class Engine:
                 except (OSError, ValueError):
                     pass
         ready = not ref2va.missing_weights()
+        transfer = self.transfers.status.copy()
+        downloading = transfer["state"] == "running"
+        progress = None
+        if downloading and transfer.get("group") in ("ref2va", "all") and transfer.get("total"):
+            progress = round(transfer["received"] * 100 / transfer["total"], 1)
         return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
-                    refProgress=None if ready else weight_progress(self.data),
+                    refProgress=progress, downloading=downloading,
                     free=round(shutil.disk_usage(self.data).free / 2**30, 1))
 
     def invoke(self, job, folder, args):
@@ -362,7 +346,7 @@ class Engine:
 
     def render(self, job):
         folder = self.jobs / job["id"]
-        preflight(folder)
+        preflight(folder, job)
         base, args = prepare(folder, job, self.assets)
         def run(cmd):
             self.invoke(job, folder, cmd)

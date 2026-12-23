@@ -1,0 +1,98 @@
+{
+  "turbo8": {
+    "label": "Turbo 8 步",
+    "trigger": "",
+    "strength": 1,
+    "kind": "accelerator",
+    "repo": "Comfy-Org/MiniMax-H3",
+    "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
+    "source": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+    "file": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+    "size": 1956193000,
+    "sha256": "2339acdf19bfe123f46b971ea35d367a84adb85de43627e1eceafa5a5b2b111e"
+  },
+  "pika6": {
+    "label": "Pika Flex 6 步",
+    "trigger": "",
+    "strength": 1,
+    "kind": "accelerator",
+    "repo": "Comfy-Org/MiniMax-H3",
+    "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
+    "source": "loras/pika_h3_flex_fl2va_v1_bf16.safetensors",
+    "file": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+    "size": 1956172304,
+    "sha256": "cc5453aeecd6189468409003fe4cf1b57e52ff3a830a0a154b87decbe07358b7"
+  },
+  "turbo4": {
+    "label": "Turbo 4 步 · 768p 权重",
+    "trigger": "",
+    "strength": 1,
+    "kind": "accelerator",
+    "repo": "Comfy-Org/MiniMax-H3",
+    "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
+    "source": "loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+    "file": "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+    "size": 1956192992,
+    "sha256": "c396a9a06f58399e9df9754b18299818d84a2ddd371724ba48fe4a41221437dc"
+  },
+  "paint": {
+    "label": "Studio 1939 · 绘本",
+    "trigger": "gulliv3r",
+    "strength": 0.6,
+    "kind": "effect",
+    "repo": "lovis93/studio-1939-old-animation-lora-minimax-h3",
+    "revision": "19214d4c3989de6caca673d534d0d4b16b73b0f7",
+    "source": "studio1939-light.safetensors",
+    "file": "studio1939-light.safetensors",
+    "size": 65628096,
+    "sha256": "b2891ba0ad4407504d604ba57091df61fc2da97141eadc4322c641ea8b4da560"
+  },
+  "cel": {
+    "label": "Studio 1939 · 赛璐珞",
+    "trigger": "gulliv3r",
+    "strength": 0.75,
+    "kind": "effect",
+    "repo": "lovis93/studio-1939-old-animation-lora-minimax-h3",
+    "revision": "19214d4c3989de6caca673d534d0d4b16b73b0f7",
+    "source": "studio1939-strong.safetensors",
+    "file": "studio1939-strong.safetensors",
+    "size": 262433016,
+    "sha256": "aea0d9626f68ca06181f9396c664b8020e8be9cc55e343bbe636bfd7aec2f174"
+  },
+  "anime": {
+    "label": "Anime Motion · 动画微动作",
+    "trigger": "Anime-Motion",
+    "strength": 0.65,
+    "kind": "effect",
+    "repo": "prithivMLmods/MiniMax-H3-I2V-Anime-Motion-LoRA",
+    "revision": "ca20427ab7488b80fc3a14363561431e27a8f974",
+    "source": "MiniMax-H3-I2V-Anime-Motion-LoRA-1400.safetensors",
+    "file": "MiniMax-H3-I2V-Anime-Motion-LoRA-1400.safetensors",
+    "size": 74570616,
+    "sha256": "28e36c2e62b464b1779fc540ad2dcd6a0ed8a71ea20c6b0ca78745f7f440a2b7"
+  },
+  "camera": {
+    "label": "Camera Motion · 运镜",
+    "trigger": "camera motion",
+    "strength": 0.8,
+    "kind": "effect",
+    "repo": "Jojocodex/minimax-h3-Camera-Motion-lora",
+    "revision": "fac88d6196ca84f3cee014ec79c71dc73572ab0a",
+    "source": "camera_motion_h3_lora_v1_3000_pruned.safetensors",
+    "file": "camera_motion_h3_lora_v1_3000_pruned.safetensors",
+    "size": 155109680,
+    "sha256": "9d7d98d7377f56efed3aa7d507f767936112d208906f49908ec9a8ae912be88b"
+  },
+  "grade": {
+    "label": "CinemaGrade · 电影调色",
+    "trigger": "cinemagradestyle",
+    "strength": 0.65,
+    "kind": "effect",
+    "repo": "RunningHubAI/rh-cinemagrade-style-h3-ep50-lora",
+    "revision": "15f1ebd648971205b8ead4017db9958902749ac0",
+    "source": "cinemagrade_style_h3_ep50.safetensors",
+    "file": "cinemagrade_style_h3_ep50.safetensors",
+    "size": 71632400,
+    "sha256": "3b35fe7c10f462e555d2ce10979c1ebcee4b1b712a47fa4a36b0c2bf0e1445c1"
+  }
+}

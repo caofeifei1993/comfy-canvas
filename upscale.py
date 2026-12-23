@@ -8,11 +8,11 @@ import sys
 
 import media
 
-WEIGHTS = Path.home() / "ComfyUI-Shared/models/upscale_models"
-MODELS = {
-    "general": ("realesr-general-x4v3.pth", 4885111, "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"),
-    "anime": ("realesr-animevideov3.pth", 2504012, "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"),
-}
+from h3.paths import MODELS as MODEL_DIR
+from h3.catalog import SUPER as MODELS
+from h3.diagnostics import upscale_missing
+
+WEIGHTS = MODEL_DIR / "upscale_models"
 PRESETS = {f"{kind}{scale}": (kind, scale) for kind in MODELS for scale in (2, 4)}
 
 
@@ -29,6 +29,8 @@ def validate(preset):
     if not isinstance(preset, str) or preset not in PRESETS:
         raise ValueError("未知超分配置")
     kind, scale = PRESETS[preset]
+    if upscale_missing():
+        raise ValueError("请双击「安装环境.command」补齐超分依赖并重启画布")
     if kind not in available():
         raise ValueError("未找到完整超分权重 " + MODELS[kind][0])
     return kind, scale
