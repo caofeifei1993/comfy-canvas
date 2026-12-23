@@ -35,6 +35,8 @@ import {
   openStatus,
   label,
   jobControls,
+  askResume,
+  stages,
   progress,
   video,
   historyRow,
@@ -1482,6 +1484,45 @@ function showRecords() {
     }
   }
 }
+async function checkResume(j, button) {
+  const path = '/api/jobs/' + j.id + '/resume';
+  button.disabled = true;
+  button.textContent = '检查缓存…';
+  let plan;
+  try {
+    plan = await api(path);
+  } finally {
+    button.disabled = false;
+    button.textContent = '继续生成';
+  }
+  if ($('#modal').open) return;
+  askResume(j, plan, async () => {
+    const shot = board.shots.find((s) => s.job === j.id && s.id === j.shotId) ||
+      board.shots.find((s) => s.job === j.id);
+    const lock = shot?.id || j.id;
+    if (sending.has(lock)) return;
+    sending.add(lock);
+    if (shot) renderJob(shot);
+    try {
+      const next = await api(path, plan);
+      jobs[next.id] = next;
+      if (shot && board.shots.includes(shot) && shot.job === j.id) {
+        shot.job = next.id;
+        frames.targets(shot).forEach(frames.watch);
+        save();
+      } else {
+        drawer.hidden = false;
+      }
+      if (!drawer.hidden) showRecords();
+      message('已加入队列，将从「' + stages[plan.next] + '」继续');
+      poll();
+    } finally {
+      sending.delete(lock);
+      if (shot && panels.has(shot.id)) renderJob(shot);
+      repaintUpscalers();
+    }
+  });
+}
 function closeDrawer() {
   drawer.querySelectorAll('video').forEach((el) => el.pause());
   drawer.hidden = true;
@@ -1506,6 +1547,9 @@ document.addEventListener('click', async (e) => {
           showRecords();
           poll();
         });
+        break;
+      case 'resume':
+        await checkResume(j, el);
         break;
       case 'cancel':
         ask(

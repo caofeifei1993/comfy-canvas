@@ -20,6 +20,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 import media
 import oc_storage
+from background import LaunchAgent
 from h3 import diagnostics
 from engine import ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
 from projects import Projects, Conflict, ID, MAX_BOARD, ORIGINAL
@@ -172,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/environment":
                 busy = engine.scheduler.busy()
                 return self.reply(dict(diagnostics.inspect(busy=busy), transfer=engine.transfers.status.copy()))
+            if match := re.fullmatch(f"/api/jobs/({JOB_PATTERN})/resume", path):
+                return self.reply(engine.resume_plan(match[1]).summary())
             if path == "/api/status":
                 return self.reply(engine.snapshot())
             if match := re.fullmatch(f"/assets/({ASSET_PATTERN})[.](png|mp4|wav)", path):
@@ -220,6 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(normalize_image(self.rfile.read(n), engine.assets, preserve=True))
             if match := re.fullmatch(f"/api/upscale/({JOB_PATTERN})", path):
                 return self.reply(engine.enhance_existing(match[1], json.loads(self.rfile.read(n))), 202)
+            if match := re.fullmatch(f"/api/jobs/({JOB_PATTERN})/resume", path):
+                return self.reply(engine.resume_job(match[1], json.loads(self.rfile.read(n))), 202)
             if path == "/api/jobs":
                 return self.reply(engine.add(json.loads(self.rfile.read(n))), 202)
             if match := re.fullmatch(f"/api/jobs/({JOB_PATTERN})/(cancel|reveal)", path):
@@ -244,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"error": str(exc)}, 400)
         except Exception:
             traceback.print_exc()
-            self.reply({"error": "服务异常，请查看 data/server.log"}, 500)
+            self.reply({"error": "服务异常，请查看画布服务日志"}, 500)
 
     do_GET = do_HEAD = do_POST = dispatch
 
@@ -279,6 +284,7 @@ def serve(port):
 def launch(port, stop=False, *, open_browser=True):
     url = f"http://127.0.0.1:{port}/"
     opener = build_opener(ProxyHandler({}))
+    agent = LaunchAgent(ROOT, port) if sys.platform == "darwin" else None
     def online():
         try:
             with opener.open(url+"api/status", timeout=2) as res:
@@ -293,23 +299,34 @@ def launch(port, stop=False, *, open_browser=True):
         try:
             with opener.open(request, timeout=5) as res:
                 if json.load(res).get("stopped"):
+                    if agent:
+                        agent.after_stop()
                     print("画布已关闭。重新打开请双击「启动画布.command」。")
         except HTTPError as exc:
             raise SystemExit(json.load(exc)["error"])
         return
     if not online():
         DATA.mkdir(exist_ok=True)
-        with (DATA / "server.log").open("ab") as log:
-            proc = subprocess.Popen([sys.executable, "-B", __file__, "--port", str(port)], cwd=ROOT,
-                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        for _ in range(100):
+        proc = None
+        log_path = agent.log if agent else DATA / "server.log"
+        if agent:
+            agent.start()
+        else:
+            with log_path.open("ab") as log:
+                proc = subprocess.Popen([sys.executable, "-B", __file__, "--port", str(port)], cwd=ROOT,
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for i in range(600 if agent else 100):
             if online():
                 break
-            if proc.poll() is not None:
+            if proc and proc.poll() is not None:
                 break
+            if agent and i % 10 == 9 and agent.status() != "running":
+                break
+            if agent and i == 29:
+                print("如 macOS 询问，请允许 Python 访问画布所在文件夹。", flush=True)
             time.sleep(0.1)
         if not online():
-            raise SystemExit(f"画布启动失败，请检查端口 {port} 以及 {DATA / 'server.log'}")
+            raise SystemExit(f"画布尚未就绪，请检查文件夹权限、端口 {port} 以及 {log_path}")
     if open_browser:
         subprocess.run(["/usr/bin/open", url], check=True)
     print(f"画布已在后台运行，可以关闭终端。\n{url}\n如需退出画布，请双击「停止画布.command」。")

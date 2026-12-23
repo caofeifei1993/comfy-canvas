@@ -1538,6 +1538,27 @@ dialog p + p {
   flex-wrap: wrap;
   gap: 6px;
 }
+.resume-plan {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 9px 14px;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #17181c;
+  font-size: 13px;
+}
+.resume-plan b {
+  color: var(--muted);
+  font-weight: 500;
+}
+.resume-plan span:last-child {
+  color: var(--lime);
+}
+.action[data-action="resume"] {
+  color: var(--lime);
+  border-color: color-mix(in srgb, var(--lime) 40%, transparent);
+}
 .result .row .action {
   padding: 6px 9px;
   font-size: 12px;

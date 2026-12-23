@@ -9,11 +9,13 @@ from .paths import COMFY, MODELS, NODES, PORT, SHARED
 
 def command(folder):
     stage = Path(folder).resolve() / ".runtime"
-    for path in (stage / "user", stage / "tmp", stage / "out", SHARED / "input", MODELS / "embeddings"):
+    # A continuation reuses the original graph names in a private namespace.
+    files = stage / "handoff" if (stage / "handoff").is_dir() else SHARED
+    for path in (stage / "user", stage / "tmp", stage / "out", files / "input", files / "models/embeddings"):
         path.mkdir(parents=True, exist_ok=True)
     categories = ("diffusion_models", "text_encoders", "vae", "loras", "embeddings")
     paths = {group: str(MODELS / group) for group in categories}
-    paths.update(custom_nodes=str(NODES), is_default=True)
+    paths.update(embeddings=str(files / "models/embeddings"), custom_nodes=str(NODES), is_default=True)
     config = stage / "frame.yaml"
     # JSON is also valid YAML. This quotes spaces, punctuation and Unicode paths.
     config.write_text(json.dumps({"frame": paths}, ensure_ascii=False), encoding="utf8")
@@ -37,7 +39,7 @@ def command(folder):
         "ComfyUI-AppleSilicon-FP8",
         "ComfyUI-SolAttn-MPS",
         "--input-directory",
-        str(SHARED / "input"),
+        str(files / "input"),
         "--output-directory",
         str(stage / "out"),
         "--temp-directory",

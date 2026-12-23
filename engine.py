@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess as sp
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -21,6 +22,7 @@ from h3 import catalog, diagnostics
 from h3.downloads import Transfers
 import media
 import ref2va
+import resume as recovery
 import upscale
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -244,6 +246,7 @@ class Engine:
         self.lock = self.scheduler.lock
         self.transfers = self.scheduler.transfers
         self.records = {}
+        self.resuming = set()
         for path in self.jobs.glob("*/job.json"):
             job = read_json(path)
             require(job["id"] == path.parent.name and re.fullmatch(JOB_PATTERN, job["id"]),
@@ -253,13 +256,13 @@ class Engine:
                 if job.get("stage") == "upscale" and (path.parent / "video.mp4").is_file():
                     self.change(job, state="done", upscaleError="上次超分中断，已保留原片")
                 else:
-                    self.change(job, state="failed", error="上次服务中断，任务未自动重投。请先查看任务目录。")
+                    self.change(job, state="failed", error="上次服务中断，未自动重投。可点「继续生成」检查缓存。")
         with self.lock:
             self.scheduler.engines.add(self)
 
     def busy(self):
         with self.lock:
-            return any(j["state"] in ACTIVE for j in self.records.values())
+            return bool(self.resuming) or any(j["state"] in ACTIVE for j in self.records.values())
 
     def change(self, job, **changes):
         with self.lock:
@@ -290,6 +293,52 @@ class Engine:
             self.records[job["id"]] = job
             self.scheduler.pending.put((self, job))
             return job.copy()
+
+    def resume_plan(self, key):
+        with self.lock:
+            src = self.records.get(key)
+            require(src and src["state"] == "failed", "只能继续失败的生成任务")
+            require(not any(j.get("resumeFrom") == key and j["state"] != "cancelled"
+                            for j in self.records.values()), "已有续跑记录，请查看最新一次续跑任务")
+            job = src.copy()
+        plan = recovery.inspect(self.jobs / key, job)
+        if not plan.completed:
+            # Starting over needs the original assets, even if packaging failed.
+            make_job(job, self.assets)
+        return plan
+
+    def resume_job(self, key, params):
+        with self.lock:
+            require(not self.scheduler.closing, "服务正在关闭")
+            require(self.transfers.status["state"] != "running", "请等待模型下载完成")
+            require(key not in self.resuming, "正在准备续跑，请勿重复操作")
+            queued = self.scheduler.busy()
+            self.resuming.add(key)
+        try:
+            plan = self.resume_plan(key)
+            require(params == plan.summary(), "缓存状态变化，请重新检查后再确认")
+            if plan.next_stage != "mux":
+                preflight(self.data, plan.job, queued=queued)
+            job = {k: v for k, v in plan.job.items() if k in (
+                *recovery.REF_FIELDS, "shotId", "clipHasAudio", "clipDuration", "upscale")}
+            job.update(id=uuid.uuid4().hex, state="queued", created=time.time(),
+                       resumeFrom=key, resumeStages=plan.completed)
+            if plan.completed:
+                job["packageId"] = plan.job.get("packageId", key)
+            # Build outside jobs/ so an interrupted copy cannot become a visible job.
+            with tempfile.TemporaryDirectory(dir=self.data) as tmp:
+                target = Path(tmp) / job["id"]
+                target.mkdir()
+                plan.copy_to(target)
+                write_json(target / "job.json", job)
+                with self.lock:
+                    target.rename(self.jobs / job["id"])
+                    self.records[job["id"]] = job
+                    self.scheduler.pending.put((self, job))
+                    return job.copy()
+        finally:
+            with self.lock:
+                self.resuming.discard(key)
 
     def enhance_existing(self, key, params):
         require(isinstance(params, dict), "参数无效")
@@ -382,15 +431,25 @@ class Engine:
 
     def render(self, job):
         folder = self.jobs / job["id"]
-        preflight(folder, job)
-        base, args = prepare(folder, job, self.assets)
+
         def run(cmd):
             self.invoke(job, folder, cmd)
-        run([*base, "打包", *args])
-        self.change(job, stage="verify")
-        run([*base, "核包", *args])
-        self.change(job, stage="execute")
-        run([*base, "执行", *args, "--run"])
+
+        if job.get("resumeStages") == list(STAGES):
+            self.change(job, stage="verify")
+            require(recovery.inspect(folder, job).next_stage == "mux", "原片缓存不完整，已停止")
+        elif job.get("resumeStages"):
+            preflight(folder, job)
+            self.change(job, stage="execute")
+            run([sys.executable, "-B", str(ROOT / "resume.py"), "--run"])
+        else:
+            preflight(folder, job)
+            base, args = prepare(folder, job, self.assets)
+            run([*base, "打包", *args])
+            self.change(job, stage="verify")
+            run([*base, "核包", *args])
+            self.change(job, stage="execute")
+            run([*base, "执行", *args, "--run"])
         self.change(job, stage="mux")
         mux(folder, job["duration"], run)
 

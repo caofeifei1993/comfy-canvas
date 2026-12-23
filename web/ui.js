@@ -70,6 +70,9 @@ export function ask(title, info, ok, action, initial) {
       esc(ok) +
       '</button></form>',
   );
+  confirmForm(action);
+}
+function confirmForm(action) {
   const input = body.querySelector('input');
   input?.select();
   body.querySelector('form').onsubmit = async (e) => {
@@ -383,7 +386,7 @@ export function openHelp() {
   );
 }
 
-const stages = {
+export const stages = {
   prepare: '准备输入',
   verify: '核对工作流',
   execute: '启动 ComfyUI',
@@ -394,6 +397,24 @@ const stages = {
   mux: '合成音画',
   upscale: '视频超分',
 };
+export function askResume(j, plan, action) {
+  const skipped = plan.completed.map((s) => stages[s]).join('、');
+  const pending = ['encode', 'sample', 'audio', 'decode', 'mux'].slice(plan.completed.length);
+  if (j.upscale) pending.push('upscale');
+  dialog(
+    '继续生成？',
+    '<form><p class="detail">' +
+      (j.mode === 'ref2va' ? 'Ref2VA · ' : '') + esc(methodName(j.method)) +
+      ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed) + '</p>' +
+      '<div class="resume-plan"><b>将跳过</b><span>' + esc(skipped || '无可用缓存，将从头生成') + '</span>' +
+      '<b>待执行</b><span>' + esc(pending.map((s) => stages[s]).join(' → ')) + '</span></div>' +
+      '<p class="detail">' +
+      (plan.interrupted ? '上次中断的「' + esc(stages[plan.next]) + '」会重新执行。' : '') +
+      '将用原任务的素材和参数新建一条记录，保留原记录和缓存。</p>' +
+      '<button class="primary">确认继续</button></form>',
+  );
+  confirmForm(action);
+}
 export function label(j) {
   if (j.sourceJob && j.upscaleError) return '超分未完成';
   if (j.stage === 'upscale' && j.state === 'running')
@@ -462,6 +483,7 @@ export function jobControls(j, onCanvas = false) {
   if (j.state === 'stopping') return '';
   if (['running', 'queued'].includes(j.state)) return act(j, 'cancel', '停止');
   return (
+    (j.state === 'failed' && !j.sourceJob ? act(j, 'resume', '继续生成') : '') +
     act(j, 'reveal', icon('FolderOpen') + '目录') +
     (j.state === 'done'
       ? act(j, 'upscale', onCanvas ? '直接超分' : '超分') +
@@ -504,6 +526,10 @@ export function historyRow(j) {
     ' 秒 · 种子 ' +
     j.seed +
     '</p>' +
+    (j.resumeFrom
+      ? '<p class="detail">续跑自 ' + esc(j.resumeFrom.slice(0, 8)) +
+        (j.resumeStages?.length ? ' · 已跳过' + esc(j.resumeStages.map((s) => stages[s]).join('、')) : '') + '</p>'
+      : '') +
     (j.error ? '<p class="danger">' + esc(j.error) + '</p>' : '') +
     '<div class="row">' +
     act(j, 'reuse', icon('Copy') + '复用') +
