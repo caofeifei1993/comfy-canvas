@@ -210,6 +210,7 @@ export async function uploadMedia(s, files, mode, frame, hasFrame = false) {
   const next = { ...s, refs: [...s.refs] };
   if (ref) next.mode = 'ref2va';
   const notices = [];
+  let insertedAt;
   for (const [i, file] of files.entries()) {
     const type = types[i];
     const max = { image: 25, video: 250, audio: 50 }[type];
@@ -227,6 +228,7 @@ export async function uploadMedia(s, files, mode, frame, hasFrame = false) {
       if (replace) next.refs[frame] = info.id;
       else if (!ref && (s.refs.length === 2 || (hasFrame && s.refs.length === 1))) {
         next.frame = hasFrame ? 0 : 1;
+        insertedAt = next.frame;
         next.refs.splice(next.frame, 0, info.id);
       } else {
         next.refs.push(info.id);
@@ -240,7 +242,7 @@ export async function uploadMedia(s, files, mode, frame, hasFrame = false) {
   if (ref && !isRef(s)) notices.unshift('已切换到 Ref2VA · Pika 6 步');
   for (const k of mediaKeys) s[k] = next[k];
   s.mode = next.mode;
-  return [...new Set(notices)].join(' · ');
+  return { notice: [...new Set(notices)].join(' · '), insertedAt };
 }
 
 export function referenceExamples(s, onSelect) {

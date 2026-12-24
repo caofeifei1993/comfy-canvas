@@ -297,7 +297,8 @@ class Engine:
                     "无效任务记录")
             self.records[job["id"]] = job
             if job["state"] in ACTIVE:
-                if job.get("stage") == "upscale" and (path.parent / "video.mp4").is_file():
+                original = "original.png" if job.get("assetKind") == "image" else "video.mp4"
+                if job.get("stage") == "upscale" and (path.parent / original).is_file():
                     self.change(job, state="done", upscaleError="上次超分中断，已保留原片")
                 else:
                     self.change(job, state="failed", error="上次服务中断，未自动重投。可点「继续生成」检查缓存。")
@@ -422,18 +423,56 @@ class Engine:
                             for j in self.records.values()), "原片正在超分，请查看生成记录")
             folder = self.jobs/key
             require((folder/"video.mp4").is_file(), "找不到原片")
-            require(shutil.disk_usage(folder).free > 2*1024**3, "可用空间不足 2 GiB")
             job = {k: v for k, v in src.items() if k in (
                 "mode", "refs", "audio", "clip", "clipHasAudio", "clipDuration", "soundtrack",
                 "duration", "method", "effects", "prompt", "seed")}
-            job.update(id=uuid.uuid4().hex, state="queued", created=time.time(), sourceJob=key, upscale=preset)
-            target = self.jobs / job["id"]
-            target.mkdir()
-            shutil.copyfile(folder/"video.mp4", target/"video.mp4")
+            require(not src.get("sourceAsset"), "请从原素材发起超分")
+            return self._enqueue_upscale(folder/"video.mp4", dict(job, sourceJob=key, upscale=preset))
+
+    def enhance_asset(self, params):
+        """Only accept a content ID from this project's normalized asset store."""
+        require(isinstance(params, dict), "参数无效")
+        key, kind, preset = (params.get(k) for k in ("asset", "kind", "upscale"))
+        require(isinstance(key, str) and re.fullmatch(ASSET_PATTERN, key), "素材编号无效")
+        require(kind in ("image", "video"), "请选择图片或视频素材")
+        image = kind == "image"
+        path = self.assets / (key + (".png" if image else ".mp4"))
+        require(path.is_file() and not path.is_symlink(), "找不到本项目的素材，请重新上传")
+        upscale.validate(preset)
+        job = dict(sourceAsset=key, assetKind=kind, upscale=preset,
+                   prompt=("图片" if image else "视频") + "素材 · " + key[:8])
+        if image:
+            with Image.open(path, formats=["PNG"]) as pic:
+                job.update(width=pic.width, height=pic.height)
+        else:
+            streams = media.probe(path)["streams"]
+            track = next((s for s in streams if s["codec_type"] == "video"), None)
+            require(track and int(track.get("nb_frames", 0)) > 0, "找不到有效视频画面")
+            job.update(width=track["width"], height=track["height"], frames=int(track["nb_frames"]),
+                       duration=round(float(track["duration"]), 2))
+        with self.lock:
+            require(not self.scheduler.closing, "服务正在关闭")
+            require(self.transfers.status["state"] != "running", "请等待模型下载完成")
+            require(not any(j.get("sourceAsset") == key and j["state"] in ACTIVE
+                            for j in self.records.values()), "这份素材正在超分，请查看生成队列")
+            return self._enqueue_upscale(path, job)
+
+    def _enqueue_upscale(self, path, job):
+        # Take a private snapshot before publishing the queue entry. Replacing a
+        # material or clearing a node must never change an in-flight task.
+        require(shutil.disk_usage(self.jobs).free > 2*1024**3 + path.stat().st_size, "磁盘可用空间不足")
+        job.update(id=uuid.uuid4().hex, state="queued", created=time.time())
+        target = self.jobs / job["id"]
+        target.mkdir()
+        try:
+            shutil.copyfile(path, target / ("original.png" if job.get("assetKind") == "image" else "video.mp4"))
             self.change(job)
-            self.records[job["id"]] = job
-            self.scheduler.enqueue(self, job)
-            return job.copy()
+        except Exception:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        self.records[job["id"]] = job
+        self.scheduler.enqueue(self, job)
+        return job.copy()
 
     def cancel(self, key):
         with self.lock:
@@ -536,20 +575,21 @@ class Engine:
 
     def postprocess(self, job):
         folder = self.jobs/job["id"]
+        suffix = "png" if job.get("assetKind") == "image" else "mp4"
         with self.lock:
             if job["state"] == "stopping":
                 raise Cancelled
             self.change(job, stage="upscale")
         try:
             self.invoke(job, folder, [sys.executable, "-B", str(ROOT/"upscale.py"), job["upscale"]])
-            require((folder/"upscaled.mp4").is_file(), "没有生成超分文件")
+            require((folder/f"upscaled.{suffix}").is_file(), "没有生成超分文件")
             self.change(job, upscaleReady=True)
         except Cancelled:
             self.change(job, upscaleError="超分已停止，已保留原片")
         except Exception as exc:
             self.change(job, upscaleError="超分未完成，已保留原片。"+str(exc)[-240:])
         finally:
-            (folder/"upscale.partial.mp4").unlink(missing_ok=True)
+            (folder/f"upscale.partial.{suffix}").unlink(missing_ok=True)
 
     def process_job(self, job):
         # Only Scheduler.take() may transition a waiting task to running.
@@ -558,7 +598,7 @@ class Engine:
         try:
             if job["state"] == "stopping":
                 raise Cancelled
-            if not job.get("sourceJob"):
+            if not (job.get("sourceJob") or job.get("sourceAsset")):
                 self.render(job)
             if job.get("upscale"):
                 self.postprocess(job)

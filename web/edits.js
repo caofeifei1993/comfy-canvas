@@ -42,7 +42,8 @@ function inverse(before, now) {
           node[key].pick === next[key].pick
         )
           continue;
-        const rewired = kind === 'upscalers' && key === 'job' && node.source !== next.source;
+        const rewired = kind === 'upscalers' && key === 'job' &&
+          (node.source !== next.source || node.slot !== next.slot);
         if (!rewired && equal(node[key], next[key])) continue;
         fields.push(Object.hasOwn(node, key) ? [key, node[key]] : [key]);
       }
@@ -86,7 +87,7 @@ function describe(changes) {
   const fields = new Set(
     collections.flatMap((k) => changes[k]?.update.flatMap(([, pairs]) => pairs.map(([key]) => key)) || []),
   );
-  if (fields.has('materialId') || fields.has('frameLink') || fields.has('source')) return '调整连线';
+  if (fields.has('materialId') || fields.has('frameLink') || fields.has('source') || fields.has('slot')) return '调整连线';
   if (
     fields.has('refs') ||
     fields.has('clip') ||

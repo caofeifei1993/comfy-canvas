@@ -187,6 +187,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(engine.snapshot())
             if match := re.fullmatch(f"/assets/({ASSET_PATTERN})[.](png|mp4|wav)", path):
                 return self.file(engine.assets / (match[1]+"."+match[2]))
+            if match := re.fullmatch(f"/(original|enhanced)/({JOB_PATTERN})[.]png", path):
+                job = engine.records.get(match[2], {})
+                if job.get("state") == "done" and job.get("assetKind") == "image":
+                    if match[1] == "original" or job.get("upscaleReady"):
+                        return self.file(engine.jobs / match[2] / ("original.png" if match[1] == "original" else "upscaled.png"))
             if match := re.fullmatch(f"/enhanced/({JOB_PATTERN})[.]mp4", path):
                 job = engine.records.get(match[1], {})
                 if job.get("state") == "done" and job.get("upscaleReady"):
@@ -232,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/assets":
                 return self.reply(normalize_image(self.rfile.read(n), engine.assets, preserve=True))
+            if path == "/api/upscale/asset":
+                return self.reply(engine.enhance_asset(json.loads(self.rfile.read(n))), 202)
             if match := re.fullmatch(f"/api/upscale/({JOB_PATTERN})", path):
                 return self.reply(engine.enhance_existing(match[1], json.loads(self.rfile.read(n))), 202)
             if match := re.fullmatch(f"/api/jobs/({JOB_PATTERN})/resume", path):

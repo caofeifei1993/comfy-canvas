@@ -1,16 +1,17 @@
-import { $, api, dialog, esc, icon, label, message } from './ui.js';
+import { $, api, assetDetails, dialog, esc, icon, label, message } from './ui.js';
 
 function describe(j) {
   const date = new Date(j.created * 1000).toLocaleString('zh-CN', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   });
+  if (j.sourceAsset) return esc(date) + ' · ' + esc(assetDetails(j));
   return esc(date) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed);
 }
 
 function trashRow(j) {
   const id = esc(j.id);
   return '<article class="record recycled"><div class="row"><strong>' +
-    esc(j.sourceJob ? '独立超分' : j.state === 'done' ? '生成视频' : label(j)) +
+    esc(j.sourceAsset ? '素材超分' : j.sourceJob ? '独立超分' : j.state === 'done' ? '生成视频' : label(j)) +
     '</strong><span class="spacer"></span><time>' + describe(j) + '</time></div><p>' +
     esc(j.prompt) + '</p><div class="row"><button class="action" data-restore="' + id + '">恢复</button>' +
     '<span class="spacer"></span><button class="action" data-purge="' + id + '">永久删除</button></div></article>';
@@ -79,14 +80,17 @@ export function jobTrash(workspace, board, busy, changed) {
   function confirm(j, action = 'trash') {
     if (!j || !workspace || writing) return;
     const purge = action === 'purge';
-    const title = purge ? '永久删除这条记录？' : j.state === 'done' ? '删除这个视频？' : '删除这条记录？';
+    const title = purge ? '永久删除这条记录？' : j.sourceAsset ? '删除素材超分记录？' :
+      j.state === 'done' ? '删除这个视频？' : '删除这条记录？';
     const count = [...board.shots, ...board.upscalers].filter((s) => s.job === j.id).length;
-    const files = j.sourceJob ? '本次超分结果及其原片副本' : j.upscaleReady ? '原片和自动超分版本' :
+    const files = j.sourceAsset ? '本次超分记录及素材副本' :
+      j.sourceJob ? '本次超分结果及其原片副本' : j.upscaleReady ? '原片和自动超分版本' :
       j.state === 'done' ? '原片' : '任务记录';
     const info = purge ? files + '、日志和任务目录内的缓存将永久删除，无法恢复。' :
       files + '和任务目录会移至本项目回收站。' +
       (count ? '将清除 ' + count + ' 个节点的当前输出。' : '') +
-      (j.sourceJob ? '原始生成记录仍然保留。' : '保留镜头、素材、已取帧和单独生成的超分记录。');
+      (j.sourceAsset ? '保留原素材和其他连线。' : j.sourceJob ? '原始生成记录仍然保留。' :
+        '保留镜头、素材、已取帧和单独生成的超分记录。');
     dialog(title, '<form id="confirm-trash"><p class="detail">' + describe(j) + '</p><p class="job-excerpt">' +
       esc(j.prompt) + '</p><p class="detail">' + esc(info) + '</p><p class="danger" role="alert" hidden></p>' +
       '<div class="row"><button type="button" class="action">取消</button><button class="primary remove-project">' +

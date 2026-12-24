@@ -127,6 +127,9 @@ const a = 'a'.repeat(32),
     await $('#add-upscale').click();
     assert.ok(await start(1).isDisabled());
     await drag($('.ref .socket').first(), up(1));
+    assert.equal((await state()).upscalers[1].source, orig.materials[0].id);
+    assert.equal((await state()).upscalers[1].slot, 'image:0');
+    await up(1).locator('[data-do=up-unlink]').click();
     assert.equal((await state()).upscalers[1].source, null);
     await drag(out().locator('.output-port'), up(1));
     assert.equal(await $('.upscale-edge').count(), 2);

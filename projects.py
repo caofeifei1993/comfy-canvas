@@ -163,7 +163,8 @@ class Projects:
             def row(engine, job):
                 meta = projects[engine]
                 item = {k: job[k] for k in ("id", "state", "stage", "started", "created", "duration",
-                        "shotId", "sourceJob", "upscale", "resumeFrom", "mode", "method", "seed") if k in job}
+                        "shotId", "sourceJob", "sourceAsset", "assetKind", "frames", "width", "height",
+                        "upscale", "resumeFrom", "mode", "method", "seed") if k in job}
                 shots = (meta["board"] or {}).get("shots", [])
                 target = job.get("sourceJob", job["id"])
                 shot = next((s for s in shots if s.get("job") == target), None)

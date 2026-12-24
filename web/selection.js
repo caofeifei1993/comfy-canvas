@@ -7,6 +7,7 @@ export function shotGroup(board, shots) {
   const materials = new Set(shots.map((s) => s.materialId));
   const outside = board.shots.filter((s) => !ids.has(s.id));
   for (const s of outside) materials.delete(s.materialId);
+  for (const u of board.upscalers) materials.delete(u.source);
   return {
     shots,
     ids,

@@ -75,10 +75,19 @@ def make_enhancer(kind, scale):
     return enhance
 
 
+def upscale_image(source, target, scale, enhance):
+    from PIL import Image
+    with Image.open(source, formats=["PNG"]) as image:
+        w, h = image.size
+        pixels = enhance(image.convert("RGB").tobytes(), w, h)
+    Image.frombytes("RGB", (w * scale, h * scale), pixels).save(target, format="PNG")
+
+
 def stream_video(source, target, scale, enhance):
     """Stream one frame at a time, mux the original AAC track, publish only after verification."""
     streams = media.probe(source)["streams"]
     video = next(v for v in streams if v["codec_type"] == "video")
+    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
     width, height = video["width"], video["height"]
     out_size = (width * scale, height * scale)
     channels = width * height * 3
@@ -87,7 +96,7 @@ def stream_video(source, target, scale, enhance):
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     write = [*common, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
              "-video_size", f"{out_size[0]}x{out_size[1]}", "-framerate", "24", "-i", "pipe:0",
-             "-i", str(source), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy",
+             "-i", str(source), "-map", "0:v:0", "-map", "1:a:0?", "-c:a", "copy",
              "-c:v", "libx264", "-preset", "veryfast", "-threads", "4", "-crf", "17",
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(target)]
     progress = target.parent / "upscale.progress"
@@ -116,8 +125,9 @@ def stream_video(source, target, scale, enhance):
     tracks = [t for t in output if t["codec_type"] == "audio"]
     duration = float(video["duration"])
     if (count != media.frame_count(source) or count != media.frame_count(target)
-            or (picture["width"], picture["height"]) != out_size or len(tracks) != 1
-            or any(abs(float(t["duration"])-duration) >= 1/24 for t in [picture, *tracks])):
+            or (picture["width"], picture["height"]) != out_size or len(tracks) != int(audio is not None)
+            or abs(float(picture["duration"])-duration) >= 1/24
+            or (audio and abs(float(tracks[0]["duration"])-float(audio["duration"])) >= 1/24)):
         raise ValueError("超分版帧数、尺寸或音画时长不一致，已保留原片")
 
 
@@ -125,10 +135,16 @@ def main(folder, preset):
     kind, scale = validate(preset)
     if shutil.disk_usage(folder).free < 2*1024**3:
         raise ValueError("可用空间不足 2 GiB")
-    temp = folder / "upscale.partial.mp4"
+    image = (folder / "original.png").is_file()
+    suffix = "png" if image else "mp4"
+    temp = folder / f"upscale.partial.{suffix}"
     try:
-        stream_video(folder/"video.mp4", temp, scale, make_enhancer(kind, scale))
-        temp.replace(folder/"upscaled.mp4")
+        enhance = make_enhancer(kind, scale)
+        if image:
+            upscale_image(folder/"original.png", temp, scale, enhance)
+        else:
+            stream_video(folder/"video.mp4", temp, scale, enhance)
+        temp.replace(folder/f"upscaled.{suffix}")
     finally:
         temp.unlink(missing_ok=True)
 

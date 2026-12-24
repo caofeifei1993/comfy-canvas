@@ -34,7 +34,8 @@ def list_recycled(engine):
             continue
         job = record(folder)
         item = {k: job[k] for k in ("id", "state", "created", "duration", "seed", "upscaleReady",
-                                     "sourceJob", "mode", "method") if k in job}
+                                     "sourceJob", "sourceAsset", "assetKind", "width", "height",
+                                     "upscale", "mode", "method") if k in job}
         info = folder.with_suffix(".json")
         date = info if info.is_file() and not info.is_symlink() else folder
         item.update(prompt=job.get("prompt", "")[:180], removed=date.stat().st_mtime)
@@ -55,7 +56,7 @@ def detach(board, key):
             del link["job"]
     for node in board.get("upscalers", []):
         if node.get("job") == key:
-            links["upscalers"].append([node["id"], node.get("source")])
+            links["upscalers"].append([node["id"], node.get("source"), node.get("slot")])
             node["job"] = None
     return links
 
@@ -64,8 +65,10 @@ def reattach(board, links, key):
     for shot in board.get("shots", []):
         if not shot.get("job") and shot["id"] in links["shots"]:
             shot["job"] = key
+    # Older links only stored the node ID and source shot.
+    upscalers = {(link[0], link[1], link[2] if len(link) > 2 else None) for link in links["upscalers"]}
     for node in board.get("upscalers", []):
-        if not node.get("job") and [node["id"], node.get("source")] in links["upscalers"]:
+        if not node.get("job") and (node["id"], node.get("source"), node.get("slot")) in upscalers:
             node["job"] = key
 
 

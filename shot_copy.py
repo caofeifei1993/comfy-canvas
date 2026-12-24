@@ -66,7 +66,8 @@ def select_nodes(board, shot_ids):
     material_ids = {s["materialId"] for s in picked if s.get("materialId")}
     materials = [m for m in board.get("materials", []) if m["id"] in material_ids]
     require(material_ids == {m["id"] for m in materials}, "找不到关联素材节点，请检查连线")
-    upscalers = [u for u in board.get("upscalers", []) if u.get("source") in selected]
+    sources = selected | material_ids
+    upscalers = [u for u in board.get("upscalers", []) if u.get("source") in sources]
     return deepcopy({"shots": picked, "materials": materials, "upscalers": upscalers})
 
 
@@ -132,6 +133,8 @@ def media_files(nodes, jobs):
         return key + suffix
 
     for item in [*nodes["materials"], *nodes["shots"], *jobs]:
+        if item.get("sourceAsset"):
+            yield filename(item["sourceAsset"], ".png" if item["assetKind"] == "image" else ".mp4")
         for key in item.get("refs", []):
             yield filename(key, ".png")
         for field, suffix in (("clip", ".mp4"), ("audio", ".wav")):
@@ -197,7 +200,7 @@ class ShotCopy:
         return {
             "shots": len(self.nodes["shots"]),
             "assets": len(self.assets),
-            "videos": sum(not j.get("sourceJob") for j in self.records.values()),
+            "videos": sum(not (j.get("sourceJob") or j.get("sourceAsset")) for j in self.records.values()),
             "enhanced": sum(bool(j.get("upscaleReady")) for j in self.records.values()),
         }
 
@@ -244,9 +247,10 @@ class ShotCopy:
             dest = jobs / new_id
             dest.mkdir()
             record = self.records[new_id]
-            outputs = ["video.mp4"]
+            image = record.get("assetKind") == "image"
+            outputs = ["original.png" if image else "video.mp4"]
             if record.get("upscaleReady"):
-                outputs.append("upscaled.mp4")
+                outputs.append("upscaled.png" if image else "upscaled.mp4")
             for name in outputs:
                 check_file(src / name)
                 shutil.copyfile(src / name, dest / name)

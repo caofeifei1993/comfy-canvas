@@ -1,4 +1,4 @@
-import { $, api, ask, esc, icon, label, message, methodName, resolution } from './ui.js';
+import { $, api, ask, assetDetails, esc, icon, label, message, methodName, resolution } from './ui.js';
 
 const endpoint = '/api/projects/queue';
 const clock = (started) => {
@@ -14,7 +14,7 @@ function control(action, title, content, disabled = false) {
 function row(job, index, length) {
   const waiting = job.state === 'queued';
   const shot = job.index ? '镜头 ' + String(job.index).padStart(2, '0') : job.id.slice(0, 8);
-  const kind = job.sourceJob ? '超分 · ' + resolution(job.upscale)
+  const kind = job.sourceAsset ? assetDetails(job) : job.sourceJob ? '超分 · ' + resolution(job.upscale)
     : (job.resumeFrom ? '续跑 · ' : '') + (job.mode === 'ref2va' ? 'Ref2VA · ' : '') +
       methodName(job.method) + (job.upscale ? ' + 超分' : '');
   const controls = waiting
@@ -27,8 +27,9 @@ function row(job, index, length) {
     '" data-project="' + esc(job.project) + '">' +
     '<div class="row">' + (waiting ? '<b class="rank">' + (index + 1) + '</b>' : '<i class="led"></i>') +
     '<strong title="' + esc(job.name) + '">' + esc(job.name) + '</strong><span>' + esc(shot) + '</span></div>' +
-    '<p>' + esc(job.prompt) + '</p><div class="queue-meta">' + esc(kind) + ' · ' + esc(job.duration) +
-    ' 秒 · 种子 ' + esc(job.seed) + '</div><div class="row queue-actions">' +
+    '<p>' + esc(job.prompt) + '</p><div class="queue-meta">' + esc(kind) +
+    (job.sourceAsset ? '' : ' · ' + esc(job.duration) + ' 秒 · 种子 ' + esc(job.seed)) +
+    '</div><div class="row queue-actions">' +
     (waiting ? '' : '<b>' + esc(label(job)) + '</b><time data-start="' + esc(job.started) + '"></time>') +
     '<span class="spacer"></span>' + controls + '</div></article>';
 }
@@ -121,7 +122,7 @@ export function generationQueue(closeHistory, poll) {
       const item = [...data.running, ...data.waiting].find((j) => j.id === id && j.project === project);
       if (!item) return;
       const info = '「' + item.name + '」· ' + (item.index ? '镜头 ' + item.index : id.slice(0, 8)) +
-        ' · 种子 ' + item.seed + '。已保存的记录与文件会保留。';
+        (item.sourceAsset ? ' · ' + assetDetails(item) : ' · 种子 ' + item.seed) + '。已保存的记录与文件会保留。';
       const text = action === 'stop' ? '停止运行' : '取消排队';
       ask(text + '？', info, text, submit);
     } else submit();

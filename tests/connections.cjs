@@ -306,6 +306,7 @@ const legacy = {
     assert.equal(await $('.bindings button').count(), 0);
     assert.ok((await payloads()).every((p) => p.refs.length === 0));
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelector('.gen').offsetTop > document.querySelector('.ref').offsetHeight);
     await capture('narrow');
     const mb = await ref(0).boundingBox();
     assert.ok((await shot(0).boundingBox()).y > mb.y + mb.height);

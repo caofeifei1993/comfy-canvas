@@ -115,7 +115,7 @@ class Recovery:
         self.completed = []
         self.files = {}
         self.job = job
-        require(not job.get("sourceJob"), "独立超分请从原片重新发起")
+        require(not (job.get("sourceJob") or job.get("sourceAsset")), "独立超分请从原素材重新发起")
         require(not folder.is_symlink() and not self.package.is_symlink() and not self.logs.is_symlink(),
                 "不能从链接目录恢复任务")
         if not (self.logs / "版本.json").exists():

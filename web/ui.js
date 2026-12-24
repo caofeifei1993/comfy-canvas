@@ -136,7 +136,7 @@ export function examples(onSelect) {
 }
 const srSizes = { 2: '1728 × 960', 4: '3456 × 1920' };
 export const resolution = (preset) => srSizes[preset?.at(-1)] || '864 × 480';
-export function srFields(preset, mode = 'auto') {
+export function srFields(preset, mode = 'auto', assetKind) {
   const required = mode !== 'auto',
     inline = mode === 'node';
   const enabled = preset && preset !== 'off';
@@ -146,23 +146,23 @@ export function srFields(preset, mode = 'auto') {
     return `<label><input type="radio" name="${group}" value="${key}" ${key === selected ? 'checked' : ''}><span>${label}</span></label>`;
   }
   return `<div class="sr-options">
-    ${inline ? '' : '<b>' + (required ? '从原片生成超分版' : '生成后自动超分') + '</b>'}
+    ${inline ? '' : '<b>' + (required ? '从原文件生成超分版' : '生成后自动超分') + '</b>'}
     <div class="sr-line">${required ? '' : option('scale', 'off', '关闭', scale)}
-      ${option('scale', '2', '2× · 1728×960', scale)}${option('scale', '4', '4× · 3456×1920', scale)}</div>
+      ${option('scale', '2', assetKind ? '2× 放大' : '2× · 1728×960', scale)}${option('scale', '4', assetKind ? '4× 放大' : '4× · 3456×1920', scale)}</div>
     <div class="sr-model">
-      <div class="sr-line">${option('srKind', 'general', '通用 / 实拍', kind)}${option('srKind', 'anime', '动漫视频', kind)}</div>
-      ${inline ? '' : '<p class="detail">Real-ESRGAN 逐帧处理，另存带原声的 MP4。4× 版耗时和文件体积更大。</p>'}
+      <div class="sr-line">${option('srKind', 'general', '通用 / 实拍', kind)}${option('srKind', 'anime', assetKind === 'image' ? '动漫' : '动漫视频', kind)}</div>
+      ${inline || assetKind ? '' : '<p class="detail">Real-ESRGAN 逐帧处理，另存带原声的 MP4。4× 版耗时和文件体积更大。</p>'}
     </div></div>`;
 }
 export function readPreset(data) {
   return data.get('scale') === 'off' ? 'off' : data.get('srKind') + data.get('scale');
 }
-export function openUpscale(onSubmit) {
+export function openUpscale(onSubmit, job) {
   dialog(
-    '视频超分',
+    job?.assetKind === 'image' ? '图片超分' : '视频超分',
     '<form>' +
-      srFields('general2', 'manual') +
-      '<p class="detail">仅处理这条原片，无需重新生成镜头。进度和成片见「生成记录」。</p><button class="primary">开始超分</button></form>',
+      srFields('general2', 'manual', job?.assetKind) +
+      '<p class="detail">仅处理原文件，无需生成镜头。进度和结果见「生成记录」。</p><button class="primary">开始超分</button></form>',
   );
   body.querySelector('form').onsubmit = async (e) => {
     e.preventDefault();
@@ -361,7 +361,7 @@ export function openHelp() {
     '<p class="detail">点击顶部「生成队列」查看所有项目的运行进度、调整等待顺序或取消任务。暂停队列会让当前任务正常完成。框选多个已准备好的镜头，点「加入队列」即可批量生成。</p>' +
     '<p class="detail">把原片或超分结果拖到底部「剪辑」，或框选镜头后点「加入剪辑」。批量加入优先使用超分结果。首次使用请双击「安装剪辑.command」。</p>' +
     '<p class="detail">展开 OpenCut 后可最大化。拖边裁剪，选中片段按 S 分割，空格预览。剪辑区的撤销与画布独立。点「背景音乐」配乐，点「导出」下载视频。关闭页面前请等剪辑显示「已保存至本地」。</p>' +
-    '<p class="detail">从视频输出的青色圆点拖到空白处，或点「接超分」，即可连接独立超分节点。也可从工具栏新建超分节点，再拖线连接视频输出。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理原片。</p>' +
+    '<p class="detail">选中素材里的图片或视频，点「超分」，或从素材蓝点拖到超分节点或工具栏超分按钮。成片可以从视频输出的青色圆点拖到空白处，或点「接超分」。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理。</p>' +
       '<p class="detail">镜头「参数」里的自动超分默认关闭。已有视频也可从生成记录点「超分」。原片和原声保留，取帧始终读取原片。</p>' +
       '<p class="detail">从视频输出的橙色端口拖到下一个镜头，默认使用尾帧。拖到空白处可新建下一幕。点镜头内的「选帧」可固定帧号，上一幕重新生成成功后自动同步，不会自动生成下一幕。</p>' +
       '<p class="detail">图生视频将取帧作为首帧，其余参考图依次用于后续引导。Ref2VA 会将取帧加在已有图片之后。合计最多 3 张图。</p>' +
@@ -418,13 +418,14 @@ export function askResume(j, plan, action) {
   confirmForm(action);
 }
 export function label(j) {
-  if (j.sourceJob && j.upscaleError) return '超分未完成';
+  if ((j.sourceJob || j.sourceAsset) && j.upscaleError) return '超分未完成';
+  if (j.assetKind === 'image' && j.state === 'running') return '图片超分中';
   if (j.stage === 'upscale' && j.state === 'running')
-    return '视频超分 · ' + (j.upscaleFrames || 0) + ' / ' + j.duration * 24 + ' 帧';
+    return '视频超分 · ' + (j.upscaleFrames || 0) + ' / ' + (j.frames || j.duration * 24) + ' 帧';
   if (j.state === 'queued' && j.queuePosition) {
-    return (j.queuePaused ? '队列已暂停' : j.sourceJob ? '等待超分' : '等待生成') + ' · 第 ' + j.queuePosition + ' 位';
+    return (j.queuePaused ? '队列已暂停' : j.sourceJob || j.sourceAsset ? '等待超分' : '等待生成') + ' · 第 ' + j.queuePosition + ' 位';
   }
-  if (j.sourceJob && j.state === 'queued') return '等待超分';
+  if ((j.sourceJob || j.sourceAsset) && j.state === 'queued') return '等待超分';
   if (j.state === 'done' && j.upscaleReady) return '超分完成';
   return {
     queued: '等待生成',
@@ -458,15 +459,30 @@ export function progress(j) {
     '</div>'
   );
 }
+export function assetDetails(j) {
+  const scale = Number(j.upscale.at(-1));
+  return (j.assetKind === 'image' ? '图片' : '视频') + '超分 · ' + scale + '× · ' +
+    j.width * scale + ' × ' + j.height * scale + (j.duration ? ' · ' + j.duration + ' 秒' : '');
+}
+export function mediaPreview(j) {
+  if (j.assetKind !== 'image') return video(j);
+  const path = projectUrl('/' + (j.upscaleReady ? 'enhanced' : 'original') + '/' + j.id + '.png');
+  return `<div class="preview"><img alt="图片超分预览" class="sr-image" src="${path}" draggable="false"></div>` +
+    (j.upscaleReady ? `<div class="versions">
+      <button data-version="original" aria-pressed="false">原图</button>
+      <button data-version="enhanced" aria-pressed="true">${esc(j.upscale.at(-1))}×</button>
+      <a download="Frame-${j.id.slice(0, 8)}-${j.upscale}.png" href="${path}">${icon('Download')}超分版</a></div>` : '') +
+    (j.upscaleError ? '<p class="detail danger">' + esc(j.upscaleError) + '</p>' : '');
+}
 export function video(j) {
   const mode = j.upscaleReady ? 'enhanced' : 'video';
   return (
-    `<div class="preview"><video preload="metadata" controls playsinline src="${projectUrl('/' + mode + '/' + j.id + '.mp4')}"></video>
+    `<div class="preview"><video class="${j.sourceAsset ? 'sr-clip' : ''}" preload="metadata" controls playsinline src="${projectUrl('/' + mode + '/' + j.id + '.mp4')}"></video>
       ${prefix ? '<button class="cut-source" title="点击或拖到下方，加入 OpenCut 当前场景" aria-label="加入剪辑">' + icon('Cut') + '加入剪辑</button>' : ''}</div>` +
     (j.upscaleReady
       ? `<div class="versions">
       <button data-version="video" aria-pressed="false">原片</button>
-      <button data-version="enhanced" aria-pressed="true">${resolution(j.upscale)} · ${j.upscale.startsWith('general') ? '通用' : '动漫'}</button>
+      <button data-version="enhanced" aria-pressed="true">${j.sourceAsset ? j.upscale.at(-1) + '×' : resolution(j.upscale)} · ${j.upscale.startsWith('general') ? '通用' : '动漫'}</button>
       <a download="Frame-${j.id.slice(0, 8)}-${j.upscale}.mp4" href="${projectUrl('/enhanced/' + j.id + '.mp4')}">${icon('Download')}超分版</a>
     </div>`
       : '') +
@@ -477,8 +493,8 @@ document.addEventListener('click', (e) => {
   const button = e.target.closest('[data-version]');
   if (!button) return;
   const row = button.closest('.versions'),
-    player = row.previousElementSibling.querySelector('video');
-  player.src = player.src.replace(/\/(video|enhanced)\//, '/' + button.dataset.version + '/');
+    player = row.previousElementSibling.querySelector('video,img');
+  player.src = player.src.replace(/\/(video|original|enhanced)\//, '/' + button.dataset.version + '/');
   row.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b === button));
 });
 function act(j, action, text) {
@@ -487,7 +503,7 @@ function act(j, action, text) {
 export function removeRecordButton(j, compact = false) {
   if (!prefix || !['done', 'failed', 'cancelled'].includes(j.state)) return '';
   if (compact) {
-    const name = j.state === 'done' ? '删除视频' : '删除记录';
+    const name = j.state === 'done' ? j.assetKind === 'image' ? '删除图片' : '删除视频' : '删除记录';
     return '<button class="remove-output" data-job="' + esc(j.id) + '" data-action="trash" title="' + name +
       '" aria-label="' + name + '">' + icon('Trash2') + '</button>';
   }
@@ -496,6 +512,12 @@ export function removeRecordButton(j, compact = false) {
 export function jobControls(j, onCanvas = false) {
   if (j.state === 'stopping') return '';
   if (['running', 'queued'].includes(j.state)) return act(j, 'cancel', '停止');
+  if (j.sourceAsset) {
+    const image = j.assetKind === 'image';
+    const path = projectUrl((image ? '/original/' : '/video/') + j.id + (image ? '.png' : '.mp4'));
+    return act(j, 'reveal', icon('FolderOpen') + '目录') + act(j, 'upscale', '重新超分') +
+      (j.state === 'done' ? `<a class="action" download href="${path}">${icon('Download')}${image ? '原图' : '原片'}</a>` : '');
+  }
   return (
     (j.state === 'failed' && !j.sourceJob ? act(j, 'resume', '继续生成') : '') +
     act(j, 'reveal', icon('FolderOpen') + '目录') +
@@ -526,19 +548,15 @@ export function historyRow(j) {
     esc(date) +
     '</time>' + removeRecordButton(j) + '</div>' +
     (j.state === 'done'
-      ? video(j)
+      ? mediaPreview(j)
       : j.state === 'running' && j.stage === 'upscale'
-        ? '<p class="detail">正在增强 · ' + resolution(j.upscale) + '</p>'
+        ? '<p class="detail">' + esc(label(j)) + '</p>'
         : '') +
     '<p>' +
     esc(j.prompt) +
     '</p><p class="detail">' +
-    (j.mode === 'ref2va' ? 'Ref2VA · ' : '') +
-    esc(methodName(j.method)) +
-    ' · ' +
-    j.duration +
-    ' 秒 · 种子 ' +
-    j.seed +
+    (j.sourceAsset ? esc(assetDetails(j)) : (j.mode === 'ref2va' ? 'Ref2VA · ' : '') +
+      esc(methodName(j.method)) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed)) +
     '</p>' +
     (j.resumeFrom
       ? '<p class="detail">续跑自 ' + esc(j.resumeFrom.slice(0, 8)) +
@@ -546,7 +564,7 @@ export function historyRow(j) {
       : '') +
     (j.error ? '<p class="danger">' + esc(j.error) + '</p>' : '') +
     '<div class="row">' +
-    act(j, 'reuse', icon('Copy') + '复用') +
+    (j.sourceAsset ? '' : act(j, 'reuse', icon('Copy') + '复用')) +
     '<span class="spacer"></span>' +
     jobControls(j) +
     '</div>'

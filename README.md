@@ -211,6 +211,14 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 - 一个镜头可同时接一组共享素材和一个上游取帧，图像总计最多三张。图生视频把上游画面放在首帧，另加一张图作尾帧，两张图依次作中间帧和尾帧。Ref2VA 把上游画面追加到已有图片之后，已有图片编号不变，该模式只作参考，不能保证第一帧完全相同。
 - 一条视频输出可以连接多个下游镜头，各自选帧。点击取帧条右侧的 × 只断开此镜头的取帧连接。取帧读取原始 MP4，预览不落盘，应用时将对应 PNG 保存到素材库。删除上游镜头会断开其所有取帧连接。
 
+## 素材直接超分
+
+1. 在素材卡上选中一张图片或一段视频，点卡片顶部的「超分」。也可以把素材的蓝色端口拖到左侧工具栏的超分按钮，或拖到已有的超分节点。反向从超分节点拖回素材也能连接。
+2. 在超分节点核对来源，选 2× 或 4×，点「开始超分」。无需填写提示词或生成镜头。图片另存为 PNG，视频另存为 MP4，有音轨时保留原声。任务进入生成队列，结果可以在节点或当前项目的「生成记录」里下载。
+3. 同一素材卡可以同时连接镜头和多个超分节点。切换预览不会改变已连接的图片或视频。替换对应素材后，节点会跟随更新，再点「开始超分」才会处理新素材。已提交的任务继续使用提交时的文件，旧结果仍在生成记录里。
+
+放大倍率以**画布已导入的文件**为准。参考图导入时长边最多 1728 像素，参考视频保留前 15 秒，按方向缩放至 864 × 480 或 480 × 864 范围内，帧率为 24 fps。纯音频不能连接超分。
+
 ## 视频超分
 
 - **接独立超分节点**。保持镜头里的自动超分关闭。从已完成的「视频输出」拖动青色圆点到空白处，或点「接超分」。也可从工具栏点「新建超分节点」，再拖线连接成片。支持反向拖线，点青色连线或节点里的原片名称可换源或断开。橙色圆点仍用于下一幕取帧。
@@ -288,6 +296,7 @@ Frame 是面向 macOS 的本地视频画布。把参考图、视频或音频连�
 | `data/projects/<项目编号>/job-trash/` | 当前项目的视频回收站及恢复信息 |
 | `data/projects/<项目编号>/jobs/<任务编号>/video.mp4` | 可直接播放的成片 |
 | `data/projects/<项目编号>/jobs/<任务编号>/upscaled.mp4` | 可选超分成片 |
+| `data/projects/<项目编号>/jobs/<任务编号>/original.png`、`upscaled.png` | 图片超分任务的原图副本和超分结果 |
 | `data/projects/<项目编号>/jobs/<任务编号>/H3/原片/` | 原始无声视频和 FLAC 音轨 |
 | `data/projects/<项目编号>/jobs/<任务编号>/canvas.log` | 打包、核包、执行和合成日志 |
 | `data/projects/<项目编号>/jobs/<任务编号>/H3/记录/` | 各阶段 ComfyUI 任务号、历史和服务日志 |
@@ -310,6 +319,7 @@ source ./bootstrap.zsh
 .venv/bin/python -B -m unittest discover -s tests
 node tests/connections.cjs
 .venv/bin/python -B tests/test_sequence.py
+.venv/bin/python -B tests/test_asset_upscale.py --browser
 .venv/bin/python -B tests/test_browser.py
 .venv/bin/python -B tests/test_resume.py --browser
 .venv/bin/python -B tests/test_queue.py --browser
