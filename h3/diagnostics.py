@@ -9,7 +9,7 @@ import sys
 from functools import lru_cache
 from importlib import metadata
 
-from .catalog import GROUPS
+from .catalog import GROUPS, suites
 from .downloads import summary
 from .paths import COMFY, CUDA, MODELS, NODES, PORT, ROOT, SHARED
 
@@ -148,5 +148,5 @@ def inspect(*, busy=False):
         free=free_gib(MODELS),
         issues=issues,
         upscaleMissing=upscale_missing(),
-        groups=[summary(group) for group in GROUPS],
+        groups=[summary(group) for group in GROUPS if group not in suites.GROUPS],
     )

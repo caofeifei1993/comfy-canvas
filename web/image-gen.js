@@ -19,20 +19,26 @@ export async function imageDialog(onQueued, previous, materials = []) {
   if (!modal.open || !loading.isConnected) return;
   const initial = previous || draft;
   const cloud = info.qwen || {models: [], sizes: ['1024x1024']};
-  const refs = initial.model === 'qwenpose' ? [...(initial.refs || [])] : [];
+  const refs = ['qwenpose', 'klein4', 'klein9'].includes(initial.model) ? [...(initial.refs || [])] : [];
   const available = materials.filter(id => /^[a-f0-9]{64}$/.test(id));
   const form = document.createElement('form');
   form.id = 'image-form';
   form.autocomplete = 'off';
   form.innerHTML = `
     <div class="img-tabs">
-      <button type="button" data-provider="colab">Qwen 2.1</button>
+      <button type="button" data-provider="colab">Colab 生图</button>
       <button type="button" data-provider="local">${icon('Aperture')}本地 ComfyUI</button>
       <button type="button" data-provider="api">${icon('CloudCheck')}图片 API</button>
     </div>
     <section data-pane="colab" hidden>
-      <label class="field">Colab · Qwen-Image 2.1
-        <select name="qwen"><option value="qwen21">文生图</option><option value="qwenpose">人物换姿势</option></select>
+      <label class="field">Colab · 图片模型
+        <select name="qwen">
+          <option value="qwen21">Qwen-Image 2.1 · 文生图</option>
+          <option value="qwenpose">Qwen-Image 2.1 · 人物换姿势</option>
+          ${['klein4','klein9'].filter(id => cloud.models.includes(id) || initial.model === id).map(id =>
+            '<option value="' + id + '">FLUX.2 Klein ' + id.at(-1) + 'B · 文生图 / 编辑' +
+            (id === 'klein9' ? '（非商用）' : '') + '</option>').join('')}
+        </select>
       </label>
       <div class="qw-pair" hidden>
         ${['目标姿势', '人物原图'].map((label,i) => `
@@ -96,7 +102,9 @@ export async function imageDialog(onQueued, previous, materials = []) {
   const get = (s) => form.querySelector(s);
   const { prompt, checkpoint, baseURL, model, token, remember, size, seed, qwen } = form.elements;
   const example = prompt.placeholder;
-  qwen.value = initial.model === 'qwenpose' ? 'qwenpose' : 'qwen21';
+  const recommended = cloud.tier === 80 ? 'klein9' : cloud.tier === 40 ? 'klein4' : 'qwen21';
+  qwen.value = [...qwen.options].some(o => o.value === initial.model) ? initial.model
+    : cloud.models.includes(recommended) ? recommended : 'qwen21';
   const notice = get('[data-error]');
   const submit = get('[type=submit]');
   const settings = get('.img-api');
@@ -113,19 +121,26 @@ export async function imageDialog(onQueued, previous, materials = []) {
   };
   function update() {
     const pose = provider === 'colab' && qwen.value === 'qwenpose';
-    get('.qw-pair').hidden = !pose;
+    const klein = provider === 'colab' && qwen.value.startsWith('klein');
+    get('.qw-pair').hidden = !pose && !klein;
+    for (const [i, slot] of form.querySelectorAll('.qw-slot').entries()) {
+      const label = klein ? '参考图 ' + (i + 1) + '（可选）' : i ? '人物原图' : '目标姿势';
+      slot.querySelector('b').textContent = label;
+      slot.querySelector('[data-file]').setAttribute('aria-label', '上传' + label);
+    }
     prompt.required = !pose;
     prompt.placeholder = pose ? '可选，补充背景或画风。默认保留人物、发型与服装。' : example;
     if (provider === 'colab') {
       const ready = cloud.models.includes(qwen.value);
       const bytes = cloud.extra?.[qwen.value];
-      const repeat = pose && refs[0] && refs[0] === refs[1];
-      submit.disabled = !ready || (pose && (!refs[0] || !refs[1] || !!repeat));
+      const repeat = (pose || klein) && refs[0] && refs[0] === refs[1];
+      submit.disabled = !ready || !!repeat || (pose && (!refs[0] || !refs[1]));
       get('[data-cloud-info]').textContent = !ready ? (cloud.connected
-        ? '当前服务未启用 Qwen，请用新版画布部署。' : '请先在 Colab 面板连接模型服务。部署时可选择「按需加载」。')
-        : repeat ? '请选择不同的姿势图和人物图。' :
+        ? '当前服务未启用此模型，请检查显存或部署新版服务。' : '请先在 Colab 面板连接模型服务。部署时可选择「按需加载」。')
+        : repeat ? '请选择两张不同的图片。' :
           (bytes ? '首次提交将加载约 ' + (bytes / 2 ** 30).toFixed(2) + ' GiB。' : '模型文件已就绪。') +
-          (pose ? '提交后会把这两张图和提示词发送到 Colab。' : '仅将提示词和生图参数发送到 Colab。');
+          (klein ? (refs.some(Boolean) ? '编辑时将把所选图片和提示词发送到 Colab。' : '直接输入提示词生图，添加参考图后可编辑。') :
+           pose ? '提交后会把这两张图和提示词发送到 Colab。' : '仅将提示词和生图参数发送到 Colab。');
       return;
     }
     const local = provider === 'local';
@@ -229,7 +244,7 @@ export async function imageDialog(onQueued, previous, materials = []) {
   const values = () => ({ provider, prompt: prompt.value.trim() ||
       (provider === 'colab' && qwen.value === 'qwenpose' ? '保留人物身份、发型与完整服饰，只改变姿势。' : ''), size: size.value,
     ...(provider === 'api' ? { url: prefs.url, model: prefs.model }
-      : provider === 'colab' ? {model: qwen.value, refs: qwen.value === 'qwenpose' ? refs.slice() : [],
+      : provider === 'colab' ? {model: qwen.value, refs: qwen.value === 'qwenpose' ? refs.slice() : qwen.value.startsWith('klein') ? refs.filter(Boolean) : [],
           seed: seed.value ? Number(seed.value) : null}
       : { model: checkpoint.value, seed: seed.value ? Number(seed.value) : null }) });
   get('[data-download]').onclick = () => {

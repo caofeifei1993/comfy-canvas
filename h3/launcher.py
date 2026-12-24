@@ -13,7 +13,7 @@ def command(folder):
     files = stage / "handoff" if (stage / "handoff").is_dir() else SHARED
     for path in (stage / "user", stage / "tmp", stage / "out", files / "input", files / "models/embeddings"):
         path.mkdir(parents=True, exist_ok=True)
-    categories = ("diffusion_models", "text_encoders", "vae", "loras", "embeddings", "checkpoints")
+    categories = ("diffusion_models", "text_encoders", "vae", "loras", "embeddings", "checkpoints", "latent_upscale_models")
     paths = {group: str(MODELS / group) for group in categories}
     paths.update(embeddings=str(files / "models/embeddings"), custom_nodes=str(NODES), is_default=True)
     config = stage / "frame.yaml"

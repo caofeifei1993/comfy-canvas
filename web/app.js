@@ -1,3 +1,4 @@
+import { suiteModels, isSuite, suiteMethod, suiteChoices } from './colab.js';
 import { jobTrash } from './job-trash.js';
 import { generationQueue } from './queue.js';
 import { bindEditor } from './opencut.js';
@@ -355,6 +356,15 @@ function select(s, el) {
     el.style.zIndex = ++layer;
   }
 }
+function applySuite(s, tier) {
+  if (!tier || ![40, 80].includes(tier)) return;
+  const id = (isRef(s) ? 'fastomni-' : 'ltx25-') + tier;
+  if (!status.remote?.videoModels?.includes(id)) return;
+  s.videoModel = id;
+  s.method = suiteMethod(id);
+  if (!s.size || s.size === defaultVideoSize) s.size = tier === 80 ? '1280x720' : '864x480';
+}
+
 function add(source = {}, at = null, focus = true, shared = null) {
   const top = nodes.children.length ? range().b + 90 : 0;
   const start = layout(at?.x ?? 0, at?.y ?? top, isRef(source));
@@ -377,6 +387,12 @@ function add(source = {}, at = null, focus = true, shared = null) {
     seed: source.seed ?? null,
     job: null,
   };
+  if (!source.videoModel && !source.videoApi && !source.method && !source.effects?.length)
+    applySuite(s, status.remote?.tier);
+  if (isSuite(s) && !s.videoApi) {
+    if (!isRef(s) && !s.videoModel.startsWith('ltx25-')) s.videoModel = 'ltx25-' + s.videoModel.split('-')[1];
+    if (!['ltxhd', suiteMethod(s.videoModel)].includes(s.method)) s.method = suiteMethod(s.videoModel);
+  }
   board.shots.push(s);
   if (shared) refs(m);
   else if (m) mountMaterial(m);
@@ -829,6 +845,7 @@ function refs(s) {
     '</div>';
 }
 function videoRoute(s) {
+  if (isSuite(s)) return s.videoModel + (s.method === 'ltxhd' ? '-hd' : '');
   const base = isRef(s) ? 'ref2va' : s.method;
   if (!s.videoModel || s.videoModel === 'h3') return base;
   return isRef(s) ? 'sulphur3-ref2va' : s.videoModel + '-' + base;
@@ -837,6 +854,10 @@ function modelIssue(s) {
   if (s.videoApi) return status.videoCatalog?.api.some((m) => m.id === s.videoApi.id)
     ? '' : '请在「管理」中载入视频 API';
   if (!s.videoModel || s.videoModel === 'h3') return '';
+  if (isSuite(s)) {
+    if (!status.remote) return '请连接 Colab 或切换模型';
+    return suiteChoices(isRef(s), status.remote).includes(s.videoModel) ? '' : '请切换适配当前显存的模型';
+  }
   if (!status.videoModels?.includes(s.videoModel)) return '请升级测试画布服务后使用 Sulphur-3';
   if (status.remote && !status.remote.videoModels?.includes(isRef(s) ? 'sulphur3' : s.videoModel))
     return '当前 Colab 服务不支持 Sulphur-3';
@@ -846,9 +867,9 @@ function modelRow(s, gen) {
   const models = status.videoCatalog;
   const row = gen.querySelector('.video-model');
   row.hidden = false;
-  const sulphur = s.videoModel && s.videoModel !== 'h3';
+  const sulphur = s.videoModel?.startsWith('sulphur3');
   const h3 = !models || (!isRef(s) && s.method === 'turbo8') ? 'h3' : isRef(s) ? 'ref2va' : s.method;
-  const selected = s.videoApi?.id || (sulphur ? isRef(s) ? 'sulphur3' : s.videoModel : h3);
+  const selected = s.videoApi?.id || (isSuite(s) ? s.videoModel : sulphur ? isRef(s) ? 'sulphur3' : s.videoModel : h3);
   const option = (id, name, disabled = false) =>
     `<option value="${esc(id)}" ${id === selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(name)}</option>`;
   const apiModels = (models?.api || []).map((m) => option(m.id, m.model + ' · ' + m.host));
@@ -863,7 +884,13 @@ function modelRow(s, gen) {
     const route = models?.local.find((m) => m.id === videoRoute(shot));
     return option(key, modelName(shot) + (missing(route) ? ' · 缺文件' : ''));
   }).join('');
+  const matching = suiteChoices(isRef(s), status.remote);
+  const recommended = (isRef(s) ? 'fastomni-' : 'ltx25-') + status.remote?.tier;
+  const cloud = matching.map(id => option(id, suiteModels[id] + (id === recommended ? ' · 推荐' : '')));
+  if (!s.videoApi && isSuite(s) && !matching.includes(selected))
+    cloud.unshift(option(selected, suiteModels[selected] + ' · 当前不可用', true));
   row.innerHTML = `<label>视频模型<select name="videoModel" aria-label="视频模型">
+    ${cloud.length ? '<optgroup label="Colab · A100 方案">' + cloud.join('') + '</optgroup>' : ''}
     <optgroup label="${status.remote ? 'Colab' : '本地 · ComfyUI'}">${h3Models}${other}</optgroup>
     ${models ? '<optgroup label="视频 API">' + apiModels.join('') + option('configure', '＋ 配置视频 API…') + '</optgroup>' : ''}
     </select></label>${models ? '<button data-do="video-models" title="检测本地模型或配置视频 API">管理</button>' : ''}`;
@@ -888,7 +915,8 @@ function switchVideoModel(s, id) {
       s.duration = durations.reduce((a, b) => Math.abs(b - s.duration) < Math.abs(a - s.duration) ? b : a);
     message(apiModel.model + ' · ' + resolution(null, s.size) + ' · ' + s.duration + ' 秒');
   } else {
-    if (!['h3', 'sulphur3', 'sulphur3-bf16', 'pika6', 'turbo4', 'ref2va'].includes(id)) return;
+    const cloud = suiteChoices(isRef(s), status.remote).includes(id);
+    if (!cloud && !['h3', 'sulphur3', 'sulphur3-bf16', 'pika6', 'turbo4', 'ref2va'].includes(id)) return;
     if (s.videoApi) {
       s.size = s.localSize || defaultVideoSize;
       s.duration = s.localDuration || 5;
@@ -896,7 +924,16 @@ function switchVideoModel(s, id) {
       delete s.localSize;
       delete s.localDuration;
     }
-    s.videoModel = id.startsWith('sulphur3') ? id : 'h3';
+    if (cloud) {
+      s.method = suiteMethod(id);
+      s.effects = [];
+      s.upscale = 'off';
+      delete s.guideMethod;
+    } else if (isSuite(s)) {
+      s.method = isRef(s) ? 'pika6' : 'turbo8';
+      delete s.guideMethod;
+    }
+    s.videoModel = cloud || id.startsWith('sulphur3') ? id : 'h3';
     if (s.videoModel === 'h3' && status.videoCatalog) {
       if (id === 'ref2va') setMode(s, 'ref2va');
       else {
@@ -949,12 +986,19 @@ function settingsRow(s) {
   const gen = panels.get(s.id).gen;
   modelRow(s, gen);
   const durations = s.videoApi?.durations || Array.from({ length: 11 }, (_, i) => i + 5);
-  const sulphur = !s.videoApi && s.videoModel && s.videoModel !== 'h3';
+  const sulphur = !s.videoApi && s.videoModel?.startsWith('sulphur3');
   const note = gen.querySelector('.model-note');
   note.hidden = !sulphur;
   note.textContent = isRef(s) ? 'Ref2VA 试验版 · 未经专项训练，将使用独立的 BF16 权重。'
     : s.videoModel === 'sulphur3-bf16' ? 'BF16 原版 · 主模型 37.46 GiB，L4 建议选 W4A8。'
     : 'W4A8 量化版 · 主模型 10.65 GiB，适合低显存环境。';
+  if (!s.videoApi && isSuite(s)) {
+    note.hidden = false;
+    note.textContent = s.videoModel.startsWith('fastomni-') ? '全能参考 · 8 步，至少添加一张图片或一段视频。'
+      : s.videoModel.startsWith('union-') ? '动作控制 · 单人动作视频 + 可选首帧，请关闭参考音轨。'
+      : s.method === 'ltxhd' ? '两阶段 · 低分辨率生成后放大 2 倍并细化至所选尺寸。'
+      : '蒸馏 8 步 · 可在「参数」开启两阶段放大。';
+  }
   gen.querySelector('.gen-foot').innerHTML =
     '<label class="combo">' +
     icon('Clock3') +
@@ -2053,8 +2097,20 @@ async function poll() {
     const next = await api('/api/status');
     if (version !== recordVersion) return;
     const sizesChanged = JSON.stringify(status.videoSizes) !== JSON.stringify(next.videoSizes) ||
-      JSON.stringify(status.videoCatalog) !== JSON.stringify(next.videoCatalog) || !!status.remote !== !!next.remote;
+      JSON.stringify(status.videoCatalog) !== JSON.stringify(next.videoCatalog) ||
+      JSON.stringify(status.remote?.videoModels) !== JSON.stringify(next.remote?.videoModels) ||
+      status.remote?.tier !== next.remote?.tier || !!status.remote !== !!next.remote;
+    const firstNewBoard = !status.app && !cached?.shots?.length;
+    const justConnected = status.app && !status.remote && next.remote;
     status = next;
+    if ((firstNewBoard || justConnected) && status.remote?.tier && board.shots.length === 1) {
+      const s = board.shots[0];
+      if (!s.job && !s.prompt && !s.videoApi && s.videoModel === 'h3' && s.method === 'turbo8' &&
+          !s.effects.length && !s.frameLink && !materialOf(s)?.refs?.length && s.upscale === 'off') {
+        applySuite(s, status.remote.tier);
+        updateShot(s);
+      }
+    }
     if (sizesChanged) board.shots.forEach(settingsRow);
     const updated = Object.fromEntries(status.jobs.map((j) => [j.id, j]));
     // A submission can complete while an older status request is in flight.

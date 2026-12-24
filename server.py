@@ -164,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
         if match := re.fullmatch(f"/p/({ID})(/.*)", path):
             key, path = match.groups()
         elif path in ("/api/stop", "/api/environment", "/api/models", "/api/models/cancel", "/api/colab",
-                      "/api/colab/account", "/api/colab/manage", "/api/colab/live", "/api/colab/drive"):
+                      "/api/colab/account", "/api/colab/manage", "/api/colab/live", "/api/colab/drive", "/api/colab/hf"):
             key = projects.default
         elif path == "/api/status" and ORIGINAL not in projects.entries:
             return self.reply(dict(app="framecanvas-h3", jobs=[], error="请刷新画布切换项目"))
@@ -181,8 +181,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/images/settings":
                 remote = engine.scheduler.remote or {}
                 qwen = dict(models=remote.get("imageModels", []), sizes=image_generation.SIZES["qwen21"],
-                            connected=bool(remote), extra={k: remote.get("extra", {}).get(k)
-                                                          for k in ("qwen21", "qwenpose")})
+                            connected=bool(remote), tier=remote.get("tier"), extra={k: remote.get("extra", {}).get(k)
+                                                          for k in remote.get("imageModels", [])})
                 return self.reply(dict(image_generation.inventory(), qwen=qwen,
                                        api=engine.scheduler.image_credentials.public()))
             if match := re.fullmatch(f"/images/({JOB_PATTERN})[.]png", path):
@@ -268,6 +268,9 @@ class Handler(BaseHTTPRequestHandler):
                 index = count - 1 if pick is None else min(pick, count - 1)
                 image = normalize_image(media.decode_frame(source, index), engine.assets, preserve=True)
                 return self.reply(dict(id=image["id"], index=index, count=count))
+            if path == "/api/colab/hf":
+                require(0 < n <= 512, "授权参数无效")
+                return self.reply(colab_control.set_hf_access(engine.scheduler, json.loads(self.rfile.read(n))))
             if path == "/api/colab/drive":
                 require(0 < n <= 256, "授权操作无效")
                 return self.reply(colab_control.drive_answer(engine.scheduler, json.loads(self.rfile.read(n))))

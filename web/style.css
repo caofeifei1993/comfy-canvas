@@ -2660,6 +2660,9 @@ dialog:has(#setup) { width: min(536px, 94vw); }
   .gpu-types { gap: 5px; }
 }
 
+.deploy-settings[data-token-panel] { padding-top: 10px; font-size: 13px; }
+.deploy-settings[data-token-panel] summary { color: var(--aqua); cursor: pointer; }
+.deploy-settings [data-hf] a { color: var(--aqua); text-decoration: underline; }
 .deploy-settings { border-top: 1px solid #ffffff14; margin-top: 15px; }
 #setup [data-plan] { font-size: 13px; padding: 8px 10px; }
 #setup [data-size] { color: var(--lime); font-variant-numeric: tabular-nums; }

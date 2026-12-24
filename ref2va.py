@@ -61,7 +61,9 @@ def reference_prompt(plan):
 
 
 def build(plan, h):
-    need(plan["mode"] == "ref2va" and plan["method"] == "pika6", "Ref2VA 只使用专用 Pika 6 步")
+    omni = plan.get("videoModel") in catalog.suites.OMNI
+    method = "omni8" if omni else "pika6"
+    need(plan["mode"] == "ref2va" and plan["method"] == method, "全能参考采样方案不匹配")
     need(re.fullmatch("[a-f0-9]{32}", plan["id"]), "无效任务号")
     need(5 <= plan["duration"] <= 15 and type(plan["duration"]) is int, "时长无效")
     need(plan["prompt"].strip() and 0 <= plan["seed"] < 2**32, "提示词或种子无效")
@@ -73,9 +75,18 @@ def build(plan, h):
     work, output = video.dimensions(plan.get("size", video.DEFAULT))
     enc, sm, au, dec = [graphs[stage] for stage in h.STAGES]
     extras = h.options.resolve(plan["effects"])
-    h.configure(sm, "pika6")
     sm["1"]["inputs"]["unet_name"] = catalog.checkpoint(plan)
-    sm["2"]["inputs"]["lora_name"] = LORA
+    if omni:
+        need(plan["refs"] or plan["clip"], "FastH3 Omni 需要至少一张图或一段视频")
+        _, encoder, vae, _ = catalog.GROUPS[catalog.video_route(plan)]
+        enc["1"] = dict(class_type="CLIPLoader", inputs=dict(clip_name=Path(encoder).name, type="minimax"))
+        enc["3"]["inputs"]["vae_name"] = dec["2"]["inputs"]["vae_name"] = Path(vae).name
+        # Distillation is built in. Never stack the original Pika LoRA.
+        sm["2"] = dict(class_type="MiniMaxH3SigmaShift", inputs=dict(model=["1", 0], shift_video=12.0, shift_audio=3.0))
+        sm["7"]["inputs"]["sampler_name"] = "euler"
+    else:
+        h.configure(sm, "pika6")
+        sm["2"]["inputs"]["lora_name"] = LORA
     h.options.extra_nodes(sm, extras)
     h.finalize_model(sm)
     sm["6"]["inputs"]["noise_seed"] = plan["seed"]
@@ -115,7 +126,7 @@ def build(plan, h):
     enc["20"]["inputs"]["filename_prefix"] = cond
     sm["3"]["inputs"]["conditioning_name"] = cond+".safetensors"
     transfers = [dict(stage="encode", node="20", prefix=cond, to="models/embeddings/"+cond+".safetensors")]
-    root = f"{project}/Pika6_{h.fingerprint(sm)}"
+    root = f"{project}/{'Omni8' if omni else 'Pika6'}_{h.fingerprint(sm)}"
     for node, kind, decode in [("11","video",dec), ("12","audio",au)]:
         stem = f"{project}_{kind}.latent"
         prefix = root+"_"+kind
@@ -129,7 +140,7 @@ def build(plan, h):
             for value in node["inputs"].values():
                 if isinstance(value, list):
                     need(value[0] in graph, stage+" 工作流引用缺失")
-    receipt = dict(method="pika6", mode="ref2va", steps=6, project=project, keep=keep, requested=length,
+    receipt = dict(method=method, mode="ref2va", steps=8 if omni else 6, project=project, keep=keep, requested=length,
                    seed=plan["seed"], references=refs, transfer=transfers, loras=extras,
                    graphs={k:h.fingerprint(v) for k,v in graphs.items()})
     video.stamp(receipt, output)
@@ -225,7 +236,7 @@ def main():
         need(graph==h.load(package/(key+".json")), "工作流不符 "+key)
     for ref in receipt["references"]:
         need(h.digest(package/"input"/ref["input"])==ref["sha256"], "参考文件已变化")
-    print("Ref2VA · Pika 6 步 · 四阶段核对通过", flush=True)
+    print(receipt["method"], "· 四阶段核对通过", flush=True)
     if args.run:
         execute(package,graphs,receipt,runner)
 

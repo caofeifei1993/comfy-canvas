@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from colab_link import address_for, Transport, ROUTES
+from h3.suites import PROFILES
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / ".runtime"
@@ -20,7 +21,7 @@ LEASE = RUNTIME / "colab-session.json"
 # Protocol 1 requires a numeric expiry even when both release timers have been removed.
 MANUAL_EXPIRY = (1 << 53) - 1
 CLI = [sys.executable, "-m", "colab_cli.cli"]
-SOURCES = ["engine.py", "fl2va.py", "ref2va.py", "media.py", "upscale.py", "resume.py",
+SOURCES = ["engine.py", "ltx_video.py", "fl2va.py", "ref2va.py", "media.py", "upscale.py", "resume.py",
            "image_api.py", "image_generation.py", "video_api.py", "video_models.py",
            "colab_link.py", "colab_worker.py", "colab_setup.py", "manage.py", "requirements.txt", "tests/check_comfy.py"]
 
@@ -222,7 +223,7 @@ def drive_dialog(proc, consent, deadline):
     return False
 
 
-def deploy(lease, groups, drive=False):
+def deploy(lease, groups, drive=False, profile="legacy"):
     from colab_cli.common import state
     name = lease["name"]
     s = state.store.get(name)
@@ -232,13 +233,21 @@ def deploy(lease, groups, drive=False):
         path = Path(tmp) / "frame_src.zip"
         bundle(path)
         sp.run([*CLI, "upload", "-s", name, str(path), "frame_src.zip"], check=True)
-    args = [*groups, *(["--drive"] if drive else [])]
+    args = [*groups, "--profile", profile, *(["--drive"] if drive else [])]
     code = f"""import os, sys, pathlib, zipfile, subprocess as sp
 _frame_src=next(pathlib.Path(p) for p in ['/content/frame_src.zip','/frame_src.zip'] if pathlib.Path(p).exists())
 _frame_dir=pathlib.Path('/content/frame-model')
 with zipfile.ZipFile(_frame_src) as _frame_zip: _frame_zip.extractall(_frame_dir)
 _frame_log=open('/content/frame_install.log','w')
-_frame_install=sp.Popen([sys.executable,'-Bu','colab_setup.py',{lease['address']!r},str({lease['expires']}),str(_frame_src.parent),*{args!r}], cwd=_frame_dir,stdin=sp.DEVNULL,stdout=_frame_log,stderr=sp.STDOUT,start_new_session=True)
+_frame_env=os.environ.copy()
+if {profile in PROFILES!r} and not _frame_env.get("HF_TOKEN"):
+    try:
+        from google.colab import userdata
+        _frame_env["HF_TOKEN"]=userdata.get("HF_TOKEN")
+    except Exception:
+        pass
+_frame_install=sp.Popen([sys.executable,'-Bu','colab_setup.py',{lease['address']!r},str({lease['expires']}),str(_frame_src.parent),*{args!r}], cwd=_frame_dir,stdin=sp.DEVNULL,stdout=_frame_log,stderr=sp.STDOUT,start_new_session=True,env=_frame_env)
+del _frame_env
 print('安装进程',_frame_install.pid, '工作目录',_frame_src.parent)"""
     sp.run([*CLI, "exec", "-s", name, "--timeout", "90"], input=code, text=True, timeout=120, check=True)
     print("启动成功后连接", lease["address"], flush=True)
@@ -290,10 +299,11 @@ if __name__ == "__main__":
     parser.add_argument("--session")
     parser.add_argument("--drive", action="store_true", help="通过官方 CLI 授权并挂载 Google Drive 缓存")
     parser.add_argument("--groups", nargs="+", default=["turbo8"],
-                        choices=[*ROUTES, "effects", "lazy"])
+                        choices=[*ROUTES, "effects", "lazy", *PROFILES])
     args = parser.parse_args()
-    if "lazy" in args.groups:
-        if args.groups != ["lazy"]:
+    profile = next((p for p in PROFILES if p in args.groups), "legacy")
+    if "lazy" in args.groups or profile in PROFILES:
+        if len(args.groups) != 1:
             parser.error("按需加载不能与预载模型组同时使用")
         args.groups = []
     if args.action in ("start", "attach"):
@@ -302,7 +312,7 @@ if __name__ == "__main__":
         active = (attach(args.units, args.gpu, args.elapsed) if args.action == "attach"
                   else start(args.units, args.high_mem, args.gpu))
         try:
-            deploy(active, args.groups, args.drive and mount_drive(active))
+            deploy(active, args.groups, args.drive and mount_drive(active), profile)
             wait_ready(active)
         except BaseException:
             if args.action == "start":
@@ -313,7 +323,7 @@ if __name__ == "__main__":
         if args.action == "watch" and args.session == active["name"]:
             watch(active)
         elif args.action == "setup":
-            deploy(active, args.groups, args.drive and mount_drive(active))
+            deploy(active, args.groups, args.drive and mount_drive(active), profile)
         elif args.action == "stop":
             release(active)
         elif args.action == "status":

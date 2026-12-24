@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from . import suites
 from .options import DB, EFFECTS, METHODS
 from .paths import COMFY, CUDA, HERE, MODELS, RUNTIME
 
@@ -89,8 +90,18 @@ for variant, (source, size, sha) in S3_FILES.items():
         LABELS[key] = "Sulphur-3 · " + suffix
 
 
+# Cloud-only families never enter the historical local or preloaded H3 groups.
+FILES.update(suites.FILES)
+GROUPS.update(suites.GROUPS)
+LABELS.update(suites.LABELS)
+CLOUD_VIDEO = (*VIDEO_MODELS, *suites.VIDEO)
+CLOUD_ROUTES = (*VIDEO_ROUTES, *(k for k in suites.GROUPS if k not in suites.FLUX))
+
+
 def video_route(job):
     model = job.get("videoModel", "h3")
+    if model in suites.VIDEO:
+        return suites.video_route(job)
     if model not in VIDEO_MODELS:
         raise ValueError("不支持的视频模型")
     ref = job.get("mode") == "ref2va"

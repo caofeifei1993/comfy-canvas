@@ -1,6 +1,6 @@
 # 在独立画布里用 Colab 生成图片和视频
 
-画布保留项目、素材、排队记录和成片。Colab 上使用 ComfyUI 加载 MiniMax H3 或 Sulphur-3，并通过 FFmpeg 合成视频。二者可以在不同机器上。浏览器只连接画布。部署和使用模型时，画布后端用 Google Colab CLI 已登录的账号访问分配给该账号的运行环境。
+画布保留项目、素材、排队记录和成片。Colab 上使用 ComfyUI 加载 MiniMax H3、Sulphur-3 或 [A100 两档模型方案](../README.md#a100-两档模型方案)，并通过 FFmpeg 合成视频。二者可以在不同机器上。浏览器只连接画布。部署和使用模型时，画布后端用 Google Colab CLI 已登录的账号访问分配给该账号的运行环境。
 
 ## 第一次连接
 

@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from .catalog import FILES, GROUPS, LABELS, MODELS, checksum, installed, model_path
 
 RESERVE = 9 * 1024**3
+hf_access = ""
 
 
 def source_url(row):
@@ -45,7 +46,7 @@ def check_cancel(cancel):
         raise InterruptedError("下载已停止，再次选择同一组可继续")
 
 
-def receive(url, part, size, report, cancel, *, digest=None):
+def receive(url, part, size, report, cancel, *, digest=None, gated=False):
     offset = part.stat().st_size if part.exists() else 0
     if offset == size:
         return
@@ -54,7 +55,12 @@ def receive(url, part, size, report, cancel, *, digest=None):
     headers = {"Accept-Encoding": "identity", "User-Agent": "Frame-Canvas/1.0"}
     if offset:
         headers["Range"] = f"bytes={offset}-"
-    with urlopen(Request(url, headers=headers), timeout=45) as response:
+    request = Request(url, headers=headers)
+    token = hf_access if gated else ""
+    if token and url.startswith("https://huggingface.co/"):
+        # Do not forward an access token to signed object storage or configured mirrors.
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+    with urlopen(request, timeout=45) as response:
         if urlsplit(response.geturl()).scheme != "https":
             raise ValueError("只允许 HTTPS 下载")
         if response.status == 206:

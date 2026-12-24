@@ -20,8 +20,11 @@ def setup(args, publish):
     assert sys.platform == "linux" and Path("/content").is_dir()
     assert time.time() < float(args.expires)
     gpu = sp.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
-    print("GPU", gpu, "Python", sys.version)
+    mib = int(sp.check_output(["nvidia-smi", "-i", "0", "--query-gpu=memory.total",
+                               "--format=csv,noheader,nounits"], text=True).strip())
+    print("GPU", gpu, mib, "MiB", "Python", sys.version)
     py = sys.executable
+    models.downloads.hf_access = os.environ.pop("HF_TOKEN", "").strip()
     cache = models.DriveCache(args.drive)
     files = models.files_for(args.groups)
     meter = models.Meter(files, lambda fields: publish(dict(fields, cache=cache.snapshot())))
@@ -34,6 +37,8 @@ def setup(args, publish):
         comfy = provision()
         run(py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "requirements.txt",
             "-r", comfy / "requirements.txt", "gguf==0.19.0", "protobuf")
+        if mib >= 37 * 1024:
+            run(py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "mediapipe==0.10.35")
         meter.update(step="核对 CUDA 和 ComfyUI 节点")
         run(py, "-c", "import torch, torchvision; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name())")
         run(py, "-B", "tests/check_comfy.py")
@@ -44,7 +49,10 @@ def setup(args, publish):
     issues = diagnostics.problems()
     if issues:
         raise RuntimeError(" / ".join(issues))
+    if models.downloads.hf_access:
+        os.environ["HF_TOKEN"] = models.downloads.hf_access
     os.execv(py, [py, "-Bu", "colab_worker.py", args.address, args.expires, gpu, "--base", args.base,
+                  "--vram", str(mib), "--profile", args.profile,
                   *(["--drive"] if args.drive else []), "--initial", *args.groups, "--hits", *sorted(cache.hits)])
 
 
@@ -54,6 +62,7 @@ if __name__ == "__main__":
     parser.add_argument("expires")
     parser.add_argument("base")
     parser.add_argument("groups", nargs="*")
+    parser.add_argument("--profile", default="legacy")
     parser.add_argument("--drive", action="store_true")
     args = parser.parse_args()
     destination = Path(args.base) / directory(args.address)

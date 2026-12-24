@@ -27,6 +27,7 @@ import video_api
 import video_models
 import media
 import ref2va
+from h3 import suites
 import resume as recovery
 import upscale
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -119,8 +120,16 @@ def make_job(params, assets):
     for key in refs:
         require(isinstance(key, str) and re.fullmatch(ASSET_PATTERN, key)
                 and (assets / f"{key}.png").is_file(), "参考图不存在，请重新上传")
-    method = params.get("method", "pika6" if ref_mode else "turbo8")
-    require(not ref_mode or method == "pika6", "Ref2VA 使用专用 Pika 6 步加速")
+    model = params.get("videoModel", "h3")
+    if model in suites.VIDEO:
+        require(not api, "Colab 专用模型不可用于外部 API")
+        if model in suites.OMNI:
+            require(refs or clip, "FastH3 Omni 需要至少一张图或一段视频")
+        method = params.get("method", "omni8" if model in suites.OMNI else "ltx8")
+    else:
+        method = params.get("method", "pika6" if ref_mode else "turbo8")
+        require(not ref_mode or method == "pika6", "Ref2VA 使用专用 Pika 6 步加速")
+        require(method in METHODS, "不支持的采样配置")
     duration = params.get("duration", 5)
     seed = params.get("seed")
     if seed is None and not api:
@@ -131,7 +140,6 @@ def make_job(params, assets):
         require(seed is None and not effects, "视频 API 不使用本机种子和效果")
     else:
         require(type(seed) is int and 0 <= seed < 2**32, "种子需为 0 到 4294967295 的整数")
-    require(method in METHODS, "不支持的采样配置")
     catalog.video_route(params)
     require(isinstance(effects, list) and all(v in EFFECTS for v in effects)
             and len(set(effects)) == len(effects)
@@ -158,7 +166,7 @@ def make_job(params, assets):
         job.update(provider="api", model=selected["model"], videoApi=selected)
         job.pop("method")
         video_api.validate(job, assets)
-    elif ref_mode:
+    elif ref_mode and model not in suites.CONTROL:
         ref2va.reference_prompt(job)
     return job
 
@@ -767,7 +775,11 @@ class Engine:
         def run(cmd):
             self.invoke(job, folder, cmd)
 
-        if job.get("resumeStages") == list(STAGES):
+        if job.get("videoModel") in suites.LTX:
+            preflight(folder, job)
+            self.change(job, stage="sample")
+            run([sys.executable, "-B", str(ROOT / "ltx_video.py")])
+        elif job.get("resumeStages") == list(STAGES):
             self.change(job, stage="verify")
             require(recovery.inspect(folder, job).next_stage == "mux", "原片缓存不完整，已停止")
         elif job.get("resumeStages"):

@@ -1,5 +1,17 @@
 const giB = n => (n / 2 ** 30).toFixed(2) + ' GiB';
+export const suiteModels = {
+  'ltx25-40': 'LTX-2.5 INT8', 'ltx25-80': 'LTX-2.5 BF16',
+  'fastomni-40': 'FastH3 Omni INT8', 'fastomni-80': 'FastH3 Omni BF16',
+  'union-40': 'LTX-2.5 动作控制 INT8', 'union-80': 'LTX-2.5 动作控制 BF16',
+};
+export const isSuite = s => Object.hasOwn(suiteModels, s.videoModel);
+export const suiteMethod = id => id.startsWith('fastomni-') ? 'omni8' : 'ltx8';
+export const suiteChoices = (ref, remote) => Object.keys(suiteModels).filter(id =>
+  remote?.videoModels?.includes(id) && ref === !id.startsWith('ltx25-'));
 const plans = {
+  'a100-auto': 'A100 · 按显存自动搭配（推荐）',
+  'a100-40': '40 GB · INT8 + Klein 4B',
+  'a100-80': '80 GB 以上 · BF16 + Klein 9B',
   lazy: '按需加载 · Qwen 2.1 / H3 / Sulphur-3',
   turbo8: '文生 / 图生 · Turbo 8 步',
   pika6: '文生 / 图生 · Pika 6 步',
@@ -17,7 +29,7 @@ function preferences() {
     const saved = JSON.parse(localStorage.getItem(prefKey));
     if (saved && Object.hasOwn(plans, saved.plan) && typeof saved.drive === 'boolean') return saved;
   } catch {}
-  return {plan: 'turbo8', drive: true};
+  return {plan: 'turbo8', drive: true, initial: true};
 }
 export function transferSummary(t, esc) {
   if (!t?.total) return '<progress aria-label="正在准备"></progress>';
@@ -55,13 +67,13 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
   const op = colab.operation;
   const pref = preferences(), auth = colab.authorization, sizes = colab.plans;
   const planSize = k => sizes?.[k] != null ? giB(sizes[k]) : (k === 'studio' ? '66.24 GiB' : k === 'all' ? '65.65 GiB' : '40.66 GiB');
-  const available = Object.entries(plans).filter(([id]) => id === 'lazy' ? sizes?.lazy === 0 : !id.startsWith('sulphur3') || sizes?.[id]);
+  const available = Object.entries(plans).filter(([id]) => id === 'lazy' || id.startsWith('a100-') ? sizes?.[id] === 0 : !id.startsWith('sulphur3') || sizes?.[id]);
   if (!available.some(([id]) => id === pref.plan)) pref.plan = 'turbo8';
   const busy = colab.busy || info.transfer.state === 'running';
   const locked = busy || op?.running;
   const model = remote?.gpu.replace(/^NVIDIA\s+/, '') || '';
   const expired = remote && Date.now() >= remote.expires * 1000;
-  let gpu = model || 'L4', account, scanning = false, touched = false;
+  let gpu = colab.gpus.find(name => model.includes(name)) || model || 'L4', account, scanning = false, touched = false;
   const find = (selector) => root.querySelector(selector);
   const active = () => root.isConnected && visible();
   const address = remote?.address || colab.last || '';
@@ -74,7 +86,11 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
           !(prefix === 'sulphur3-' && k === 'ref2va')).map(k => labels[k]);
         if (prefix === 'sulphur3-bf16-' && groups.includes('sulphur3-ref2va')) modes.push('Ref2VA（试验）');
         return modes.length ? name + ' · ' + modes.join(' / ') : '';
-      }).filter(Boolean).concat(remote?.imageModels?.includes('qwen21')
+      }).filter(Boolean)
+      .concat(Object.entries(suiteModels).filter(([id]) => groups.includes(id)).map(([,label]) => label))
+      .concat(['klein4','klein9'].filter(id => remote?.imageModels?.includes(id) && remote.extra?.[id] === 0)
+        .map(id => 'FLUX.2 Klein ' + id.at(-1) + 'B'))
+      .concat(remote?.imageModels?.includes('qwen21')
         ? ['Qwen-Image 2.1 · ' + (!remote.extra?.qwenpose ? '生图与换姿势已就绪' : !remote.extra?.qwen21 ? '生图已就绪' : '按需加载')] : []).join('\n');
   }
   const expiry = !remote ? '' : remote.expires === Number.MAX_SAFE_INTEGER
@@ -89,17 +105,31 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
     <div class="gpu-types" role="group" aria-label="GPU 型号">
       ${colab.gpus.map(name => `<button data-gpu="${name}" aria-pressed="${name === gpu}" ${remote || locked ? 'disabled' : ''}>${name}</button>`).join('')}
     </div>
-    ${remote ? `<div class="gpu-models"><b>${esc(remote.gpu)} · 已安装</b><div class="detail">${esc(installed(remote.groups))}</div></div>` : ''}
+    ${remote ? `<div class="gpu-models"><b>${esc(remote.gpu)}${remote.vramMiB ? " · " + (remote.vramMiB/1024).toFixed(1) + " GiB 显存" : ""}</b>${remote.tier ? '<div class="detail">' + remote.tier + ' GB 方案 · 按需加载</div>' : ''}<b>已安装</b><div class="detail" data-installed>${esc(installed(remote.groups))}</div></div>` : ''}
     ${remote?.lazy ? '<div data-cloud-state>' + cacheSummary(remote.cache, esc) + '</div>' : ''}
     ${op?.running ? '' : `<div class="deploy-settings">
       <label class="gpu-label" for="initial-models">${remote ? '下次部署' : '启动时加载'}<span data-size></span></label>
       <select id="initial-models" data-plan>${available.map(([k,v]) =>
         '<option value="'+k+'" '+(k === pref.plan ? 'selected' : '')+'>'+v+'</option>').join('')}</select>
       <p data-plan-hint class="detail"></p>
+      <p class="detail" data-hf hidden>首次下载请在
+        <a href="https://huggingface.co/Lightricks/LTX-2.5" target="_blank" rel="noreferrer">LTX-2.5</a> 和
+        <a href="https://huggingface.co/black-forest-labs/FLUX.2-klein-9B" target="_blank" rel="noreferrer">Klein 9B（非商用）</a>
+        同意条款，连接后可在下方填写只读 HF_TOKEN。FastH3 和 Klein 4B 可单独使用。</p>
       <label class="drive-switch"><input data-drive type="checkbox" ${pref.drive ? 'checked' : ''}>缓存模型到 Google Drive</label>
       <p class="detail" data-drive-hint></p>
       ${!sizes ? '<p class="cache-warn">当前服务保持原样。用完并断开后，双击「启动测试画布.command」即可启用新版后台。</p>' : ''}
     </div>`}
+    ${remote && colab.managed === address && typeof remote.hfConfigured === 'boolean' ? `
+      <details class="deploy-settings" data-token-panel>
+        <summary>Hugging Face 下载授权 · ${remote.hfConfigured ? '已配置' : '未配置'}</summary>
+        <p class="detail">将只读令牌发送至当前 Colab，供受限模型下载使用。仅保留在本次服务内存中。</p>
+        <div class="gpu-address">
+          <input data-hf-token type="password" aria-label="Hugging Face 只读令牌" autocomplete="off" placeholder="hf_…">
+          <button data-hf-set>应用</button>
+          ${remote.hfConfigured ? '<button data-hf-clear>清除</button>' : ''}
+        </div>
+      </details>` : ''}
     <div data-options></div>
     <div class="gpu-label">模型服务地址</div>
     <div class="gpu-address">
@@ -124,9 +154,35 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
     <section data-confirmation hidden></section>`;
   const note = (text) => { find('[role=status]').textContent = text; };
   const addressField = find('[data-address]');
+  if (find('[data-token-panel]')) {
+    const changeToken = async clear => {
+      const field = find('[data-hf-token]');
+      const token = clear ? '' : field.value.trim();
+      if (!clear && !token) return note('请输入只读令牌');
+      field.value = '';
+      const panel = find('[data-token-panel]');
+      panel.inert = true;
+      note('正在更新本次授权…');
+      try {
+        await api('/api/colab/hf', {address, token});
+        if (active()) refresh();
+      } catch (e) {
+        note(e.message);
+      } finally {
+        panel.inert = false;
+      }
+    };
+    find('[data-hf-set]').onclick = () => changeToken(false);
+    if (find('[data-hf-clear]')) find('[data-hf-clear]').onclick = () => changeToken(true);
+  }
   function describePlan() {
-    find('[data-size]').textContent = '约 ' + planSize(pref.plan);
-    find('[data-plan-hint]').textContent = pref.plan === 'lazy' ? '先启动服务，提交生成任务时再加载所选模型。Qwen 生图约 16.1 GiB，换姿势再加约 152 MiB。'
+    const suite = pref.plan.startsWith('a100-');
+    find('[data-hf]').hidden = !suite && !remote?.videoModels?.includes('ltx25-40');
+    find('[data-size]').textContent = suite ? '按需加载' : '约 ' + planSize(pref.plan);
+    find('[data-plan-hint]').textContent = suite
+      ? '文生 / 图生用 LTX-2.5，全能参考用 FastH3 Omni，生图用 FLUX.2 Klein。' +
+        (pref.plan === 'a100-auto' ? '按实际显存选择 40 GB 或 80 GB 档。' : '显存不足时自动降档。') +
+        '仅影响新镜头。' : pref.plan === 'lazy' ? '先启动服务，提交生成任务时再加载所选模型。Qwen 生图约 16.1 GiB，换姿势再加约 152 MiB。'
       : pref.plan === 'studio' ? 'MiniMax H3 · INT8 ConvRot · 15 个文件，含 5 个画面效果。'
       : pref.plan === 'all' ? '一次准备 MiniMax H3 的全部视频模型。'
       : pref.plan === 'sulphur3-ref2va' ? '独立的全能参考权重，作者标注未经专项训练。'
@@ -139,6 +195,7 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
   if (find('[data-plan]')) {
     describePlan();
     find('[data-drive]').onchange = find('[data-plan]').onchange = () => {
+      delete pref.initial;
       pref.plan = find('[data-plan]').value;
       pref.drive = find('[data-drive]').checked;
       try { localStorage.setItem(prefKey, JSON.stringify(pref)); } catch {}
@@ -162,7 +219,7 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
       if (!active()) return;
       find('[data-cloud-state]').innerHTML = cacheSummary(data.cache, esc) +
         (data.progress ? '<div>正在补齐模型</div>' + transferSummary(data.progress, esc) : '');
-      find('.gpu-models .detail').textContent = installed(data.groups);
+      find('[data-installed]').textContent = installed(data.groups);
       if (data.progress || data.cache?.state === 'saving' || busy) setTimeout(live, 4000);
     } catch { if (active()) find('[data-cloud-state]').textContent = '暂时无法读取缓存进度，请稍后重新打开面板。'; }
   }
@@ -194,7 +251,8 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
     const detail = release
       ? '将结束此 Colab 运行时。云端文件和其他笔记本中未保存的内容会丢失，画布已取回的成片会保留。'
       : (create ? '申请成功后立即开始计费。' : '会在此运行时安装依赖，请先确认没有其他任务。') +
-        (pref.plan === 'lazy' ? '只启动服务，首次生成时加载对应权重。' :
+        (pref.plan.startsWith('a100-') ? plans[pref.plan] + '，按需加载。部署时会尝试读取 Colab 中的 HF_TOKEN。' :
+          pref.plan === 'lazy' ? '只启动服务，首次生成时加载对应权重。' :
           '启动时加载' + plans[pref.plan] + '，约 ' + planSize(pref.plan) + '。') +
         (pref.drive ? '将授权此运行时挂载 Google Drive，挂载后该运行时可以访问云盘文件。切换模型时，新增权重也会占用云盘空间。' : '本次不挂载 Google Drive。') +
         (units == null ? '需要你手动释放 GPU，关闭画布后仍会计费。'
@@ -258,6 +316,15 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
   }
   function select(name) {
     gpu = name;
+    const selectPlan = find('[data-plan]');
+    if (selectPlan && name === 'A100' && sizes?.['a100-auto'] === 0 && pref.initial && ['turbo8','lazy'].includes(pref.plan)) {
+      selectPlan.value = pref.plan = 'a100-auto';
+      describePlan();
+    }
+    if (selectPlan && name !== 'A100' && pref.plan.startsWith('a100-')) {
+      selectPlan.value = pref.plan = 'lazy';
+      describePlan();
+    }
     root.querySelectorAll('[data-gpu]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.gpu === gpu)));
     choices();
   }

@@ -17,6 +17,12 @@ from h3.launcher import command, environment, COMFY
 
 expected = {n["class_type"] for g in graphs.values() for n in g.values()}
 expected.update(["MiniMaxH3ReferenceToVideo","MiniMaxH3AddGuide","ImageCrop","LoadImage","ManualSigmas","LoraLoaderModelOnly","MiniMaxH3SigmaShift"])
+from h3.paths import CUDA
+if CUDA:
+    expected.update(("LTXVPreprocess", "LTXVEmptyLatentAudio", "LTXVImgToVideoInplace", "LTXVDualCFGGuider",
+                     "LTXVConditioning", "LTXVAddGuide", "LTXVCropGuides", "LTXVLatentUpsampler", "LTXVAudioVAEDecode",
+                     "GetICLoRAParameters", "LatentUpscaleModelLoader", "SamplerEulerAncestral", "VAEDecodeTiled",
+                     "EmptyFlux2LatentImage", "Flux2Scheduler", "ReferenceLatent", "CLIPLoader", "CFGGuider"))
 api = build_opener(ProxyHandler({}))
 def get(route):
     with api.open("http://127.0.0.1:8197/" + route, timeout=15) as res:

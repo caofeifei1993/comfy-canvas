@@ -9,7 +9,7 @@ import sys
 from PIL import Image, ImageOps
 
 import image_api
-from h3 import catalog, diagnostics, downloads
+from h3 import catalog, diagnostics, downloads, suites
 from h3.paths import MODELS, COMFY
 from h3.validation import require, digest
 
@@ -38,19 +38,22 @@ def inventory():
                 directory=str(MODELS / "checkpoints"), installed=(COMFY / "main.py").is_file())
 
 
-def qwen_plan(data, assets=None):
+def cloud_plan(data, assets=None):
     model = data.get("model")
-    require(model in ("qwen21", "qwenpose"), "不支持的 Qwen 任务")
-    require(data.get("size") in SIZES["qwen21"], "无效的 Qwen 图片尺寸")
+    require(model in ("qwen21", "qwenpose", *suites.FLUX), "不支持的 Colab 图片模型")
+    require(data.get("size") in SIZES["qwen21"], "无效的图片尺寸")
     refs = data.get("refs", [])
-    require(type(refs) is list and len(refs) == (2 if model == "qwenpose" else 0),
-            "人物换姿势需要姿势图和人物图各一张，文生图不使用参考图")
+    if model in suites.FLUX:
+        require(type(refs) is list and len(refs) <= 2, "Klein 最多接收两张参考图")
+    else:
+        require(type(refs) is list and len(refs) == (2 if model == "qwenpose" else 0),
+                "人物换姿势需要姿势图和人物图各一张，文生图不使用参考图")
     for k in refs:
         require(isinstance(k, str) and re.fullmatch("[a-f0-9]{64}", k), "图片编号无效")
         if assets is not None:
             p = assets / (k + ".png")
             require(p.is_file() and not p.is_symlink() and digest(p) == k, "参考图片已变化，请重新选择")
-    require(len(set(refs)) == len(refs), "姿势图和人物图不能相同")
+    require(len(set(refs)) == len(refs), "两张参考图不能相同")
     prompt, seed = data.get("prompt"), data.get("seed")
     require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写图片提示词")
     require(seed is None or type(seed) is int and 0 <= seed < 2**32, "种子范围为 0 到 4294967295")
@@ -58,11 +61,15 @@ def qwen_plan(data, assets=None):
                 size=data["size"], seed=secrets.randbits(32) if seed is None else seed)
 
 
+# Compatibility with older worker extensions.
+qwen_plan = cloud_plan
+
+
 def plan(data, credentials, assets=None):
     require(isinstance(data, dict), "生图参数无效")
     provider, model = data.get("provider"), data.get("model")
-    if provider == "colab" or (provider == "local" and model in ("qwen21", "qwenpose")):
-        job = qwen_plan(data, assets)
+    if provider == "colab" or (provider == "local" and model in ("qwen21", "qwenpose", *suites.FLUX)):
+        job = cloud_plan(data, assets)
         if provider == "local":
             require((COMFY / "main.py").is_file(), "请先安装 ComfyUI")
             catalog.check_files(model)
@@ -124,7 +131,39 @@ def qwen_graph(job):
     return g
 
 
+def klein_graph(job):
+    width, height = map(int, job["size"].split("x"))
+    unet, text, vae_name = [Path(p).name for p in catalog.GROUPS[job["model"]]]
+    graph = {}
+
+    def add(kind, **inputs):
+        key = str(len(graph) + 1)
+        graph[key] = dict(class_type=kind, inputs=inputs)
+        return [key, 0]
+
+    model = add("UNETLoader", unet_name=unet, weight_dtype="default")
+    clip = add("CLIPLoader", clip_name=text, type="flux2", device="default")
+    vae = add("VAELoader", vae_name=vae_name)
+    pos = add("CLIPTextEncode", clip=clip, text=job["prompt"])
+    neg = add("ConditioningZeroOut", conditioning=pos)
+    for i in range(len(job["refs"])):
+        img = add("LoadImage", image=f"ref{i}.png")
+        latent = add("VAEEncode", pixels=img, vae=vae)
+        pos = add("ReferenceLatent", conditioning=pos, latent=latent)
+        neg = add("ReferenceLatent", conditioning=neg, latent=latent)
+    target = add("EmptyFlux2LatentImage", width=width, height=height, batch_size=1)
+    guider = add("CFGGuider", model=model, positive=pos, negative=neg, cfg=1.0)
+    sigmas = add("Flux2Scheduler", steps=4, width=width, height=height)
+    result = add("SamplerCustomAdvanced", noise=add("RandomNoise", noise_seed=job["seed"]),
+                 guider=guider, sampler=add("KSamplerSelect", sampler_name="euler"),
+                 sigmas=sigmas, latent_image=target)
+    add("SaveImage", images=add("VAEDecode", samples=result, vae=vae), filename_prefix="frame_image")
+    return graph
+
+
 def graph(job):
+    if job["model"] in suites.FLUX:
+        return klein_graph(job)
     if job["model"] in ("qwen21", "qwenpose"):
         return qwen_graph(job)
     width, height = map(int, job["size"].split("x"))
@@ -158,15 +197,20 @@ def graph(job):
 
 def run_local(folder, job):
     from h3 import runner
-    if job["model"] in ("qwen21", "qwenpose"):
+    if job["model"] in ("qwen21", "qwenpose", *suites.FLUX):
         catalog.check_files(job["model"], verify=True)
         assets = folder.parent.parent / "assets"
-        qwen_plan(job, assets)
+        cloud_plan(job, assets)
         inputs = folder / ".runtime/handoff/input"
         inputs.mkdir(parents=True, exist_ok=True)
         for n, ref in enumerate(job["refs"]):
             with Image.open(assets / (ref+".png"), formats=["PNG"]) as im:
                 rgb = im.convert("RGB")
+                if job["model"] in suites.FLUX:
+                    rgb.thumbnail((1152,1152), Image.Resampling.LANCZOS)
+                    size = tuple(max(16, dim // 16 * 16) for dim in rgb.size)
+                    rgb.resize(size, Image.Resampling.LANCZOS).save(inputs / f"ref{n}.png")
+                    continue
                 if n == 0:
                     size = tuple(map(int, job["size"].split("x")))
                     rgb = ImageOps.pad(rgb, size, Image.Resampling.LANCZOS, color=rgb.getpixel((0,0)))

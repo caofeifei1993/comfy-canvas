@@ -1,4 +1,4 @@
-import { colabPanel, transferSummary } from './colab.js';
+import { colabPanel, transferSummary, suiteModels, isSuite } from './colab.js';
 export const $ = (selector) => document.querySelector(selector);
 export const esc = (value) =>
   String(value).replace(
@@ -8,9 +8,10 @@ export const esc = (value) =>
 export const icon = (name) =>
   '<svg class="icon" aria-hidden="true"><use href="/icons.svg#' + name + '"></use></svg>';
 export const methodName = (key) =>
-  ({ turbo8: 'Turbo 8 步', pika6: 'Pika 6 步', turbo4: 'Turbo 4 步（试用）' })[key];
+  ({ omni8: 'Omni 8 步', ltx8: '蒸馏 8 步', ltxhd: '两阶段 8 + 3 步', turbo8: 'Turbo 8 步', pika6: 'Pika 6 步', turbo4: 'Turbo 4 步（试用）' })[key];
 export const modelName = (shot) => {
   if (shot.videoApi || shot.provider === 'api') return '视频 API';
+  if (isSuite(shot)) return suiteModels[shot.videoModel];
   if (!shot.videoModel || shot.videoModel === 'h3') return 'MiniMax H3';
   if (shot.mode === 'ref2va') return 'Sulphur-3 Ref2VA（试验）';
   return shot.videoModel === 'sulphur3-bf16' ? 'Sulphur-3 BF16' : 'Sulphur-3 W4A8';
@@ -206,6 +207,26 @@ export function openUpscale(onSubmit, job) {
   };
 }
 export function openSettings(s, onSave) {
+  if (!s.videoApi && isSuite(s)) {
+    const omni = s.videoModel.startsWith('fastomni-');
+    dialog('生成参数', '<form><label class="field">' + modelName(s) + '<select name="method">' +
+      (omni ? ['omni8'] : ['ltx8', 'ltxhd']).map(id => '<option value="' + id + '" ' +
+        (s.method === id ? 'selected' : '') + '>' + methodName(id) + '</option>').join('') +
+      '</select></label><label class="field">随机种子<input type="number" min="0" max="4294967295" step="1" name="seed" value="' +
+      esc(s.seed ?? '') + '" placeholder="留空则每次随机"></label><p class="detail">' +
+      (omni ? '请至少提供一张图或一段视频。' :
+        '单阶段直接生成。两阶段先生成低分辨率画面，再放大 2 倍并细化。镜头尺寸为最终输出尺寸。') +
+      '</p><button class="primary">保存参数</button></form>');
+    body.querySelector('form').onsubmit = (event) => {
+      event.preventDefault();
+      const data = new FormData(event.target);
+      s.method = data.get('method');
+      s.seed = data.get('seed') === '' ? null : Number(data.get('seed'));
+      modal.close();
+      onSave();
+    };
+    return;
+  }
   if (s.videoApi) {
     dialog('视频 API 参数', '<form><p class="detail">' + esc(s.videoApi.model) + ' · ' + esc(s.videoApi.host) +
       '<br>尺寸和时长可在镜头上选择。本机采样、种子和效果不会发送给服务商。</p>' +
@@ -606,6 +627,9 @@ export function jobControls(j, onCanvas = false) {
   );
 }
 export function pictureDetails(j) {
+  if (j.provider === 'colab' && ['klein4','klein9'].includes(j.model))
+    return 'Colab · FLUX.2 Klein ' + j.model.at(-1) + 'B · ' + (j.refs?.length ? '图片编辑' : '文生图') +
+      ' · ' + j.size.replace('x', ' × ') + ' · 种子 ' + j.seed;
   if (j.provider === 'colab')
     return 'Colab · Qwen-Image 2.1 · ' + (j.model === 'qwenpose' ? '人物换姿势' : '文生图') +
       ' · ' + j.size.replace('x', ' × ') + ' · 种子 ' + j.seed;

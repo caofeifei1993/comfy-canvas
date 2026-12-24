@@ -8,10 +8,19 @@ import stat
 import threading
 import time
 import uuid
+from urllib.error import HTTPError
 from collections import deque
 from pathlib import Path
 
 from . import catalog, downloads
+
+
+class ModelAccessError(ValueError):
+    pass
+
+
+class ModelSpaceError(ValueError):
+    pass
 
 
 def files_for(groups):
@@ -252,7 +261,7 @@ def fetch(name, meter, cache, cancel):
                 digest = hashlib.sha256() if not offset else None
                 try:
                     downloads.receive(downloads.source_url(row), tmp, size,
-                                      lambda n: meter.update(name, n, "下载"), cancel, digest=digest)
+                                      lambda n: meter.update(name, n, "下载"), cancel, digest=digest, gated=row.get("gated", False))
                     # A resumed file includes a prefix from a previous transfer.
                     if digest is None:
                         actual = catalog.checksum(tmp, cancel, lambda n: meter.update(name, n, "校验断点文件"))
@@ -265,6 +274,9 @@ def fetch(name, meter, cache, cancel):
                 except InterruptedError:
                     raise
                 except Exception as exc:
+                    if isinstance(exc, HTTPError) and exc.code in (401, 403) and row.get("gated"):
+                        raise ModelAccessError("请在 huggingface.co/" + row["repo"] +
+                                               " 同意条款，并为 Colab 设置可读取该模型的 HF_TOKEN。") from None
                     print("下载重试", path.name, type(exc).__name__)
                     if attempt == 2:
                         raise RuntimeError("模型下载或校验失败 " + path.name) from None
@@ -279,7 +291,7 @@ def prepare(names, meter, cache, cancel, install=None):
     required = sum(catalog.FILES[n]["size"] for n in names if not catalog.installed(n))
     catalog.MODELS.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(catalog.MODELS).free < required + 12 * 2**30:
-        raise ValueError("Colab 磁盘不足，请减少模型组")
+        raise ModelSpaceError(f"Colab 磁盘不足，本次需下载 {required/2**30:.1f} GiB 并预留 12 GiB")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(fetch, name, meter, cache, cancel) for name in names]
         try:

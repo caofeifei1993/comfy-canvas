@@ -8,12 +8,14 @@ import subprocess
 import colab_deploy as deploy
 from colab_link import Transport, address_for, directory
 from h3.validation import require
+from h3.suites import PROFILES
 from h3.cloud_models import size_for
 
 GPUS = ("L4", "G4", "A100")
 GROUPS = ["pika6", "turbo8", "turbo4", "ref2va"]
 PLANS = {**{g: [g] for g in GROUPS}, "all": GROUPS, "studio": [*GROUPS, "effects"]}
 PLANS["lazy"] = []
+PLANS.update({profile: [] for profile in PROFILES})
 for route in ("sulphur3-turbo8", "sulphur3-bf16-turbo8", "sulphur3-ref2va"):
     PLANS[route] = [route]
 PLAN_BYTES = {k: size_for(groups) for k, groups in PLANS.items()}
@@ -36,6 +38,28 @@ def panel(scheduler):
         return dict(managed=saved.get("address"), last=scheduler.last_address or saved.get("address"),
                     operation=scheduler.gpu_operation, busy=scheduler.busy(), gpus=GPUS, plans=PLAN_BYTES,
                     authorization=prompt["public"] if prompt else None)
+
+
+def set_hf_access(scheduler, data):
+    from h3 import hf_access
+    from colab_cli.common import state
+    require(isinstance(data, dict) and set(data) == {"address", "token"} and
+            (data["token"] == "" or hf_access.valid(data["token"])), "请输入有效的 Hugging Face 只读令牌")
+    with scheduler.lock:
+        remote = scheduler.remote
+        require(remote and "hfConfigured" in remote and remote["address"] == data["address"],
+                "连接已变化，请重新打开面板")
+        saved = managed(remote["address"])
+    try:
+        session = state.get_session(saved["name"])
+        require(session.endpoint == saved["endpoint"], "运行时已变化")
+        hf_access.update(session, directory(remote["address"]), data["token"])
+    except (Exception, SystemExit):
+        raise ValueError("未能更新授权，请检查 Colab 连接和运行时") from None
+    with scheduler.lock:
+        require(remote is scheduler.remote, "连接已变化，请刷新")
+        remote["hfConfigured"] = bool(data["token"])
+    return {"configured": bool(data["token"])}
 
 
 def drive_answer(scheduler, data):
@@ -172,12 +196,19 @@ def run(scheduler, data):
                     notice = "本次未启用 Drive 缓存，模型仅保留在当前运行时。"
             report("正在安装 ComfyUI 和模型服务…")
             groups = PLANS[data.get("plan", "all")]
-            if drive:
+            if data.get("plan") in PROFILES:
+                deploy.deploy(saved, groups, drive=drive, profile=data["plan"])
+            elif drive:
                 deploy.deploy(saved, groups, drive=True)
             else:
                 deploy.deploy(saved, groups)
             config = deploy.wait_ready(saved, report, timeout=3600)
             message = "已连接 Colab · " + config["gpu"]
+            if config.get("profile") in PROFILES:
+                if not config.get("tier"):
+                    notice += " 显存不足 40 GB 档，已保留原有轻量模型。"
+                elif config["profile"] == "a100-80" and config["tier"] == 40:
+                    notice += " 实际显存低于 80 GB 档，已使用 40 GB 方案。"
         with scheduler.lock:
             scheduler.remote = config
             scheduler.last_address = config["address"] if config else ""

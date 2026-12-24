@@ -1,0 +1,135 @@
+{
+  "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+    "sha256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4",
+    "size": 42018190584,
+    "gated": true
+  },
+  "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+    "sha256": "c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334",
+    "size": 21504034224,
+    "gated": true
+  },
+  "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+    "sha256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8",
+    "size": 995778752,
+    "gated": true
+  },
+  "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+    "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+    "size": 26263858182,
+    "gated": true
+  },
+  "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+    "sha256": "6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f",
+    "size": 15372969374,
+    "gated": true
+  },
+  "vae/ltx-2.5-audio-vae-bf16.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+    "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+    "size": 364866540,
+    "gated": true
+  },
+  "vae/ltx-2.5-video-vae-bf16.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "vae/ltx-2.5-video-vae-bf16.safetensors",
+    "sha256": "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3",
+    "size": 1472223346,
+    "gated": true
+  },
+  "vae/ltx-2.5-video-vae-conv-bf16.safetensors": {
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "source": "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+    "sha256": "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d",
+    "size": 1452269922,
+    "gated": true
+  },
+  "loras/ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors": {
+    "repo": "Lightricks/LTX-2.3-22b-IC-LoRA-Union-Control",
+    "revision": "20a580c8606c06a0988d40375a61309e0fe5893d",
+    "source": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
+    "sha256": "a1b888a87f661d27f08b394ae559e8e1050be33900bcc36a5cdf659e48f88d18",
+    "size": 654465352
+  },
+  "diffusion_models/fasth3_omniref_8step_pruned_bf16.safetensors": {
+    "repo": "FastVideo/FastH3-Omni-Comfy",
+    "revision": "82eff2a6eee6c962846879f4bab52610a4df24d3",
+    "source": "diffusion_models/fasth3_omniref_8step_pruned_bf16.safetensors",
+    "sha256": "c0fac98c0317eb85215bd186b250be9b113675baab1323add40f26262f552ed9",
+    "size": 44240780704
+  },
+  "diffusion_models/fasth3_omniref_8step_pruned_int8_convrot.safetensors": {
+    "repo": "FastVideo/FastH3-Omni-Comfy",
+    "revision": "82eff2a6eee6c962846879f4bab52610a4df24d3",
+    "source": "diffusion_models/fasth3_omniref_8step_pruned_int8_convrot.safetensors",
+    "sha256": "851b2dc9670ed864b7f1e951ac9da047d83b1c04ded9bfcc1a9e5bba0ee33f80",
+    "size": 22213723064
+  },
+  "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors": {
+    "repo": "FastVideo/FastH3-Omni-Comfy",
+    "revision": "82eff2a6eee6c962846879f4bab52610a4df24d3",
+    "source": "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    "sha256": "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923",
+    "size": 27141342152
+  },
+  "vae/minimax_h3_video_vae_fp16.safetensors": {
+    "repo": "FastVideo/FastH3-Omni-Comfy",
+    "revision": "82eff2a6eee6c962846879f4bab52610a4df24d3",
+    "source": "vae/minimax_h3_video_vae_fp16.safetensors",
+    "sha256": "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522",
+    "size": 5207808496
+  },
+  "text_encoders/qwen_3_8b.safetensors": {
+    "repo": "Comfy-Org/Flux-2-Klein-9B",
+    "revision": "1138ce884c8e977cdacacbe779784fec4426bb3f",
+    "source": "split_files/text_encoders/qwen_3_8b.safetensors",
+    "sha256": "f0ff9239d56269ca1d05e5f86da6a79fac111af464955681f11c7ab0ec5ef6c1",
+    "size": 16381517176
+  },
+  "vae/flux2-vae.safetensors": {
+    "repo": "Comfy-Org/Flux-2-Klein-9B",
+    "revision": "1138ce884c8e977cdacacbe779784fec4426bb3f",
+    "source": "split_files/vae/flux2-vae.safetensors",
+    "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+    "size": 336211292
+  },
+  "diffusion_models/flux-2-klein-4b.safetensors": {
+    "repo": "black-forest-labs/FLUX.2-klein-4B",
+    "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+    "source": "flux-2-klein-4b.safetensors",
+    "sha256": "ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343",
+    "size": 7751105712
+  },
+  "diffusion_models/flux-2-klein-9b.safetensors": {
+    "repo": "black-forest-labs/FLUX.2-klein-9B",
+    "revision": "1498bcb8aaebb230bae82c34b02ecc4087beebac",
+    "source": "flux-2-klein-9b.safetensors",
+    "sha256": "0975d6b77b5f510b99547d6724a208e36527df654e8f6134f59ece3f9f30da58",
+    "size": 18157185168,
+    "gated": true
+  },
+  "pose/pose_landmarker_lite.task": {
+    "url": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+    "size": 5777746,
+    "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+  }
+}

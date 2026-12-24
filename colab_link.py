@@ -8,16 +8,16 @@ import time
 from pathlib import Path
 from PIL import Image
 
-from h3 import catalog, video as video_sizes
+from h3 import catalog, suites, video as video_sizes
 from h3.validation import require, digest, video_check
 
 BLOCK = 4 * 1024**2
 LIMIT = 256 * 1024**2
 PARAMS = ("mode", "method", "duration", "effects", "seed", "prompt", "refs", "clip", "audio", "soundtrack")
 ADDRESS = r"colab://([a-f0-9]{24})/h3"
-ROUTES = tuple(catalog.VIDEO_ROUTES)
+ROUTES = catalog.CLOUD_ROUTES
 IMAGE_PARAMS = ("mode", "model", "size", "prompt", "seed", "refs")
-IMAGE_MODELS = ("qwen21", "qwenpose")
+IMAGE_MODELS = ("qwen21", "qwenpose", *suites.FLUX)
 STATUS = {"prepare", "verify", "encode", "sample", "audio", "decode", "mux", "upload", "receive", "image"}
 
 
@@ -140,7 +140,14 @@ class Transport:
         if extension:
             result["videoExtension"] = True
         if isinstance(info.get("videoModels"), list):
-            result["videoModels"] = [m for m in catalog.VIDEO_MODELS if m in info["videoModels"]]
+            result["videoModels"] = [m for m in catalog.CLOUD_VIDEO if m in info["videoModels"]]
+        if type(info.get("vramMiB")) is int and info["vramMiB"] > 0:
+            result["vramMiB"] = info["vramMiB"]
+            if type(info.get("hfConfigured")) is bool:
+                result["hfConfigured"] = info["hfConfigured"]
+            profile = info.get("profile")
+            if profile in suites.PROFILES:
+                result.update(profile=profile, tier=suites.tier_for(profile, info["vramMiB"]))
         if isinstance(info.get("imageModels"), list):
             result["imageModels"] = [m for m in IMAGE_MODELS if m in info["imageModels"]]
         if isinstance(info.get("videoSizes"), list):
@@ -157,7 +164,7 @@ def check_ready(config, job=None):
     require(time.time() < config["expires"], "Colab 运行时间已到，请连接新的模型地址")
     if job and job.get("mode") == "txt2img":
         require(job.get("model") in IMAGE_MODELS and job["model"] in config.get("imageModels", []),
-                "当前 Colab 服务未接入 Qwen-Image 2.1，请使用新版画布部署")
+                "当前 Colab 未提供该图片模型，请检查显存或部署新版服务")
         return
     require(any(k in config["groups"] for k in ROUTES) or (config.get("lazy") and config.get("imageModels")),
             "Colab 没有可用的模型")
@@ -168,7 +175,7 @@ def check_ready(config, job=None):
                 "当前 Colab 服务不支持这个尺寸，请选 864 × 480 或重新部署新版 H3 服务并连接")
         route = catalog.video_route(job)
         require(job.get("videoModel", "h3") in config.get("videoModels", ["h3"]),
-                "当前 Colab 服务不支持这个视频模型，请连接支持 Sulphur-3 的新版服务")
+                "当前 Colab 未提供该视频模型，请检查显存或部署新版服务" if job.get("videoModel") in suites.VIDEO else "当前 Colab 服务不支持 Sulphur-3，请部署新版服务")
         require(route in config["groups"] or (config.get("lazy") and route in ROUTES),
                 "Colab 未安装这组模型，请在「环境与模型」查看可用方案")
         require(not job["effects"] or "effects" in config["groups"], "当前 Colab 没有安装效果 LoRA，请关闭效果")

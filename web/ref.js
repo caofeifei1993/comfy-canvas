@@ -1,3 +1,4 @@
+import { isSuite, suiteMethod } from './colab.js';
 import { projectUrl, icon, esc, api, choose, defaultVideoSize } from './ui.js';
 
 export const isRef = (s) => s.mode === 'ref2va';
@@ -10,6 +11,20 @@ export const selectors = `<div class="modes" aria-label="生成模式">
 
 export function setMode(s, mode) {
   if (mode === s.mode) return;
+  if (!s.videoApi && isSuite(s)) {
+    const tier = s.videoModel.split('-')[1];
+    if (mode === 'ref2va') {
+      s.guideMethod = s.method;
+      s.videoModel = s.referenceModel === 'union-' + tier ? s.referenceModel : 'fastomni-' + tier;
+      s.method = suiteMethod(s.videoModel);
+    } else if (isRef(s)) {
+      s.referenceModel = s.videoModel;
+      s.videoModel = 'ltx25-' + tier;
+      s.method = s.guideMethod === 'ltxhd' ? 'ltxhd' : 'ltx8';
+    }
+    s.mode = mode;
+    return;
+  }
   if (mode === 'ref2va') {
     s.guideMethod = s.method;
     s.method = 'pika6';
@@ -73,12 +88,17 @@ export function jobInput(s, material) {
   if (!m || m.refs.length > 3 || (!isText(s) && s.frameLink && !s.frameLink.asset))
     throw Error('请检查上一幕的取帧和参考图数量');
   const { prompt, duration, method, seed, effects } = s;
+  if (!s.videoApi && isSuite(s) && isRef(s)) {
+    if (s.videoModel.startsWith('union-') && (!m.clip || m.refs.length > 1 || m.audio || m.soundtrack))
+      throw Error('动作控制需要一段人物视频，可加一张首帧，请关闭参考音轨。');
+    if (!m.refs.length && !m.clip) throw Error('FastH3 Omni 需要图片或视频参考。');
+  }
   return {
     shotId: s.id,
     prompt,
     duration,
     size: s.size || defaultVideoSize,
-    ...(!s.videoApi && s.videoModel && s.videoModel !== 'h3' ? {videoModel: isRef(s) ? 'sulphur3' : s.videoModel} : {}),
+    ...(!s.videoApi && s.videoModel && s.videoModel !== 'h3' ? {videoModel: isRef(s) && !isSuite(s) ? 'sulphur3' : s.videoModel} : {}),
     ...(s.videoApi ? {} : { method }),
     seed,
     effects,
@@ -167,13 +187,14 @@ export function updateGenerator(s, gen, material) {
   gen.querySelector('.source-chip').hidden = isText(s);
   for (const el of gen.querySelectorAll('.modes button'))
     el.setAttribute('aria-pressed', el.dataset.do === (s.mode || 'fl2va'));
-  gen.querySelector('.tag').textContent = s.videoApi ? '视频 API' : s.videoModel && s.videoModel !== 'h3' ? 'Sulphur-3' : ref ? 'Pika 6 步' : 'MiniMax H3';
+  gen.querySelector('.tag').textContent = s.videoApi ? '视频 API' :
+    isSuite(s) ? (s.videoModel.startsWith('fastomni-') ? 'FastH3 Omni' : 'LTX-2.5') : s.videoModel && s.videoModel !== 'h3' ? 'Sulphur-3' : ref ? 'Pika 6 步' : 'MiniMax H3';
   const field = gen.querySelector('textarea');
   field.placeholder = isText(s) ? '直接描述主体、场景、动作和镜头运动，无需上传素材。' : ref
     ? '描述想要的动作、运镜和声音。可以点击下方标签指定素材用途。'
     : '描述你想要的画面、动作和镜头运动…';
   const box = gen.querySelector('.bindings');
-  box.hidden = !ref || !material;
+  box.hidden = !ref || !material || (!s.videoApi && s.videoModel?.startsWith('union-'));
   if (box.hidden) {
     box.replaceChildren();
     return;
