@@ -354,6 +354,7 @@ export function openStatus() {
 export function openHelp() {
   dialog(
     '使用画布',
+    '<p class="detail">镜头顶部可切换文生视频、图生视频和全能参考。文生视频只使用提示词和生成参数，会隐藏当前镜头的素材和取帧连线。切回原模式可以继续使用素材。</p>' +
     '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、剪辑、素材和生成记录，删除后可在回收站恢复。</p>' +
     '<p class="detail">项目名旁的箭头可撤销或重做移动、复制、删除、换素材和连线。整组操作算一步，最多 60 步。在输入框内按快捷键只编辑文字。</p>' +
     '<p class="detail">点「框选镜头」或按 B，拖动框选镜头卡和视频输出。点卡片可增减选择。拖动选中的镜头或视频输出可整体移动。在当前项目复制会沿用原素材，组内取帧线连接到副本。也可跨项目复制或批量删除，删除前会提示影响范围。按 Esc 退出框选。</p>' +
@@ -406,7 +407,7 @@ export function askResume(j, plan, action) {
   dialog(
     '继续生成？',
     '<form><p class="detail">' +
-      (j.mode === 'ref2va' ? 'Ref2VA · ' : '') + esc(methodName(j.method)) +
+      (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') + esc(methodName(j.method)) +
       ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed) + '</p>' +
       '<div class="resume-plan"><b>将跳过</b><span>' + esc(skipped || '无可用缓存，将从头生成') + '</span>' +
       '<b>待执行</b><span>' + esc(pending.map((s) => stages[s]).join(' → ')) + '</span></div>' +
@@ -555,7 +556,7 @@ export function historyRow(j) {
     '<p>' +
     esc(j.prompt) +
     '</p><p class="detail">' +
-    (j.sourceAsset ? esc(assetDetails(j)) : (j.mode === 'ref2va' ? 'Ref2VA · ' : '') +
+    (j.sourceAsset ? esc(assetDetails(j)) : (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') +
       esc(methodName(j.method)) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed)) +
     '</p>' +
     (j.resumeFrom

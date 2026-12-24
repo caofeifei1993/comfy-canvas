@@ -138,7 +138,11 @@ def check(data, root, mode):
             state[key] = value
         state.update(shot.get("out", {}))
         guides = shot["guides"]
-        require(isinstance(guides, list) and guides, f"{tag} 缺首帧")
+        text_only = shot.get("mode") == "t2va"
+        if text_only:
+            require(guides == [], f"{tag} 文生视频不使用参考图")
+        else:
+            require(isinstance(guides, list) and guides, f"{tag} 缺首帧")
         count += len(guides)
         box = shot["crop"]
         require(len(box) == 4 and all(number(x) for x in box) and min(box[2:]) > 0, f"{tag} 裁切框有误")
@@ -147,7 +151,7 @@ def check(data, root, mode):
         for key in ("frame", "show"):
             ix = [g[key] for g in guides]
             require(
-                all(number(x) and x < n for x in ix) and ix[0] == 0 and ix == sorted(set(ix)),
+                text_only or (all(number(x) and x < n for x in ix) and ix[0] == 0 and ix == sorted(set(ix))),
                 f"{tag} {key} 须从 0 起严格递增，不能越过留用末帧 {n - 1}",
             )
         for j, g in enumerate(guides):

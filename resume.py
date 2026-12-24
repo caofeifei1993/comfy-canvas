@@ -46,7 +46,7 @@ def check_outputs(step, files, manifest):
 def validate_version(version, manifest):
     require(version["job"] == manifest, "中间文件的版本与原任务不符")
     effects = [item["id"] for item in manifest.get("loras", [])]
-    route = manifest.get("mode") or manifest.get("method", "turbo8")
+    route = "ref2va" if manifest.get("mode") == "ref2va" else manifest.get("method", "turbo8")
     names = catalog.required(route, effects)
     if route == "ref2va":
         expected = {n: [catalog.FILES[n]["size"], catalog.FILES[n]["sha256"]] for n in names}
@@ -74,7 +74,8 @@ def package_graphs(folder, job):
             require(h.load(package / (step + ".json")) == graph, "工作流已变化 " + step)
     else:
         shot, = plan["shots"]
-        require(job["mode"] == "fl2va" and plan["project_id"] == "Canvas_" + key
+        require(job["mode"] in ("fl2va", "t2va") and shot.get("mode","fl2va") == job["mode"]
+                and plan["project_id"] == "Canvas_" + key
                 and shot["seed"] == job["seed"] and shot["prompt"] == job["prompt"]
                 and plan["method"] == job["method"] and plan["loras"] == job["effects"]
                 and shot["frames"] == job["duration"] * 24
@@ -195,7 +196,7 @@ class Recovery:
         require(self.completed and self.completed == self.job["resumeStages"], "缓存状态变化，已取消续跑")
         require(self.job.get("resumeFrom") and private_io(self.package).is_dir(), "仅允许执行新的续跑副本")
         manifest = self.manifest
-        catalog.check_files(manifest.get("mode") or manifest.get("method", "turbo8"),
+        catalog.check_files("ref2va" if manifest.get("mode") == "ref2va" else manifest.get("method", "turbo8"),
                             [item["id"] for item in manifest.get("loras", [])], verify=True)
         for ref in manifest["references"]:
             runner.install_file(self.package / "input" / ref["input"],

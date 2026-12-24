@@ -1,9 +1,11 @@
 import { projectUrl, icon, esc, api, choose } from './ui.js';
 
 export const isRef = (s) => s.mode === 'ref2va';
+export const isText = (s) => s?.mode === 't2va';
 export const selectors = `<div class="modes" aria-label="生成模式">
+  <button data-do="t2va" title="只用提示词生成">文生视频</button>
   <button data-do="fl2va" title="按首帧和尾帧生成">图生视频</button>
-  <button data-do="ref2va" title="参考图片、视频和音频生成">全能参考 <small>Ref2VA</small></button>
+  <button data-do="ref2va" title="Ref2VA · 参考图片、视频和音频生成">全能参考</button>
 </div>`;
 
 export function setMode(s, mode) {
@@ -11,7 +13,7 @@ export function setMode(s, mode) {
   if (mode === 'ref2va') {
     s.guideMethod = s.method;
     s.method = 'pika6';
-  } else {
+  } else if (isRef(s)) {
     s.method = s.guideMethod || 'turbo8';
   }
   s.mode = mode;
@@ -67,8 +69,8 @@ export function combinedMedia(s, material) {
 }
 
 export function jobInput(s, material) {
-  const m = combinedMedia(s, material);
-  if (!m || m.refs.length > 3 || (s.frameLink && !s.frameLink.asset))
+  const m = isText(s) ? { refs: [] } : combinedMedia(s, material);
+  if (!m || m.refs.length > 3 || (!isText(s) && s.frameLink && !s.frameLink.asset))
     throw Error('请检查上一幕的取帧和参考图数量');
   const { prompt, duration, method, seed, effects } = s;
   return {
@@ -80,6 +82,7 @@ export function jobInput(s, material) {
     effects,
     ...(s.upscale && s.upscale !== 'off' ? { upscale: s.upscale } : {}),
     refs: [...m.refs],
+    ...(isText(s) ? { mode: 't2va' } : {}),
     ...(isRef(s)
       ? {
           mode: 'ref2va',
@@ -156,11 +159,14 @@ export function referencePanel(s, maxPics = 3) {
 
 export function updateGenerator(s, gen, material) {
   const ref = isRef(s);
+  gen.classList.toggle('text-only', isText(s));
+  gen.querySelector('.socket.in').hidden = isText(s);
+  gen.querySelector('.source-chip').hidden = isText(s);
   for (const el of gen.querySelectorAll('.modes button'))
     el.setAttribute('aria-pressed', el.dataset.do === (s.mode || 'fl2va'));
   gen.querySelector('.tag').textContent = ref ? 'Pika 6 步' : 'MiniMax H3';
   const field = gen.querySelector('textarea');
-  field.placeholder = ref
+  field.placeholder = isText(s) ? '直接描述主体、场景、动作和镜头运动，无需上传素材。' : ref
     ? '描述想要的动作、运镜和声音。可以点击下方标签指定素材用途。'
     : '描述你想要的画面、动作和镜头运动…';
   const box = gen.querySelector('.bindings');

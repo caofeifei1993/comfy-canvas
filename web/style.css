@@ -1052,19 +1052,15 @@ dialog p + p {
   font-weight: 500;
 }
 .modes button {
-  padding: 6px 9px;
+  padding: 6px 7px;
   color: #9da1ab;
   gap: 5px;
   line-height: 1.45;
   border-radius: 7px;
 }
-.modes small {
-  font:
-    500 10.5px/1.2 -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
-  letter-spacing: 0;
-}
+.gen .subhead { gap: 7px; }
+.gen .modes { flex-shrink: 0; }
+.gen .subhead .tag { font-size: 10px; white-space: nowrap; padding: 3px 5px; }
 .modes [aria-pressed='true'] {
   color: var(--lime);
   background: #30382b;

@@ -79,7 +79,10 @@ def frames_in_cache(p):
         require(n < 8 * 1024 * 1024, "条件头长度异常")
         header = json.loads(f.read(n))
     d = json.loads(header["__metadata__"]["h3_conditioning_json"])[0]
-    guides = d["options"]["__dict__"]["minimax_keyframes"]["__list__"]
+    opts = d["options"]["__dict__"]
+    if "minimax_keyframes" not in opts:
+        return []
+    guides = opts["minimax_keyframes"]["__list__"]
     return [g["__dict__"]["resolved_frame_index"] for g in guides]
 
 
@@ -100,7 +103,8 @@ def compile_one(data, p, shot, override=None, lora_override=None):
     seed = shot["seed"]
     require(type(seed) is int and 0 <= seed < 2**64, "种子须为无符号 64 位整数")
     require(isinstance(shot["prompt"], str) and shot["prompt"].strip(), name + " 缺少动作提示词")
-    require(1 <= len(shot["guides"]) <= 3, "本机基准使用 1–3 张独立 PNG")
+    text_only = shot.get("mode") == "t2va"
+    require(shot["guides"] == [] if text_only else 1 <= len(shot["guides"]) <= 3, "引导图与生成模式不匹配")
     raw = 5 + 17 * ((shot["frames"] + 11) // 17)
     require(124 <= raw <= 362, "此打包器限定 124–362 请求帧，超出时先单测")
     g = copy.deepcopy(BASE)
@@ -118,6 +122,10 @@ def compile_one(data, p, shot, override=None, lora_override=None):
         sm["16"]["inputs"]["model"] = ["17", 0]
     enc["2"]["inputs"]["text"] = options.prompt_for(shot["prompt"], extras, locks)
     enc["4"]["inputs"]["length"] = sm["4"]["inputs"]["length"] = raw
+    if text_only:
+        # CLIPTextEncode without images is the H3 text-only condition. The sampler
+        # creates its own EmptyMiniMaxH3LatentAV, so no encoder VAE or guides are used.
+        del enc["3"], enc["4"]
     prev = "2"
     refs = []
     label = ver if ver.startswith(name + "_") else f"{name}_{ver}"
@@ -183,6 +191,8 @@ def compile_one(data, p, shot, override=None, lora_override=None):
         transfer=transfers,
         graphs={k: fingerprint(g[k]) for k in STAGES},
     )
+    if text_only:
+        manifest["mode"] = "t2va"
     if extras:
         manifest["loras"] = extras
     if locks:

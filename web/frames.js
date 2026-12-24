@@ -1,5 +1,5 @@
 import { projectUrl, $, api, dialog, esc, icon, message } from './ui.js';
-import { isRef } from './ref.js';
+import { isRef, isText } from './ref.js';
 
 const imageUrl = (key) => projectUrl('/assets/') + key + '.png';
 const endpoint = (job) => '/api/frames/' + job;
@@ -23,6 +23,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     return false;
   }
   function blocked(s) {
+    if (isText(s)) return '';
     const link = s.frameLink;
     if (!link) return '';
     if (materialOf(s)?.refs.length >= 3) return '取帧占用一张图，请减少参考图';
@@ -39,7 +40,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     return '等待上一幕完成';
   }
   function paint(s, el) {
-    const link = s.frameLink;
+    const link = isText(s) ? null : s.frameLink;
     el.hidden = !link;
     if (!link) {
       el.replaceChildren();
@@ -82,6 +83,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     el.title = error || '更换上一幕的视频后自动同步';
   }
   function watch(s) {
+    if (isText(s)) return;
     const link = s.frameLink;
     if (!link) return;
     const source = sourceOf(link),
@@ -119,6 +121,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     );
   }
   function bind(source, s) {
+    if (isText(s)) return message('请先切换到图生视频或全能参考');
     if (jobOf(source)?.state !== 'done') return message('请先完成上一幕的视频生成');
     if (wouldLoop(source, s)) return message('不能将视频接回自身或上游镜头');
     if (materialOf(s)?.refs.length >= 3) return message('取帧占用一张图，请先留出一个参考图位置');

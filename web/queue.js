@@ -15,7 +15,7 @@ function row(job, index, length) {
   const waiting = job.state === 'queued';
   const shot = job.index ? '镜头 ' + String(job.index).padStart(2, '0') : job.id.slice(0, 8);
   const kind = job.sourceAsset ? assetDetails(job) : job.sourceJob ? '超分 · ' + resolution(job.upscale)
-    : (job.resumeFrom ? '续跑 · ' : '') + (job.mode === 'ref2va' ? 'Ref2VA · ' : '') +
+    : (job.resumeFrom ? '续跑 · ' : '') + (job.mode === 'ref2va' ? 'Ref2VA · ' : job.mode === 't2va' ? '文生视频 · ' : '') +
       methodName(job.method) + (job.upscale ? ' + 超分' : '');
   const controls = waiting
     ? control('first', '置顶', '置顶', !index) +

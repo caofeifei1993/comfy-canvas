@@ -83,14 +83,17 @@ def make_job(params, assets):
     prompt = params.get("prompt")
     require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写 1 到 6000 字提示词")
     mode = params.get("mode", "fl2va")
-    require(mode in ("fl2va", "ref2va"), "生成模式无效")
+    require(mode in ("t2va", "fl2va", "ref2va"), "生成模式无效")
     ref_mode = mode == "ref2va"
     refs = params.get("refs", [])
     clip, audio = params.get("clip"), params.get("audio")
     soundtrack = params.get("soundtrack", False)
     require(isinstance(refs, list) and len(refs) <= 3, "最多 3 张参考图")
     require(ref_mode or not (clip or audio or soundtrack), "请先切换到 Ref2VA")
-    require(refs or clip or audio, "请至少添加一种参考素材")
+    if mode == "t2va":
+        require(not refs, "文生视频只接受提示词，请移除参考图")
+    else:
+        require(refs or clip or audio, "请至少添加一种参考素材")
     require(type(soundtrack) is bool and (not soundtrack or (clip and not audio)), "只能选用一条音轨")
     for key, suffix in [(clip, ".mp4"), (audio, ".wav")]:
         if key is not None:
@@ -146,7 +149,7 @@ def prepare(folder, job, assets):
         write_json(folder / "镜头表.json", plan)
         return [sys.executable,"-B",str(ROOT/"ref2va.py")], [str(folder)]
     n = job["duration"] * 24
-    frames = {1: [0], 2: [0, n-1], 3: [0, n//2, n-1]}[len(job["refs"])]
+    frames = {0: [], 1: [0], 2: [0, n-1], 3: [0, n//2, n-1]}[len(job["refs"])]
     guides = []
     for i, (key, frame) in enumerate(zip(job["refs"], frames)):
         name = f"guide_{i}.png"
@@ -161,6 +164,8 @@ def prepare(folder, job, assets):
                            sha256=hashlib.sha256((folder/name).read_bytes()).hexdigest()))
     shot = dict(id="S01", version="v01", frames=n, crop=[0, 0, 864, 480], guides=guides,
                 prompt=job["prompt"], seed=job["seed"])
+    if job.get("mode") == "t2va":
+        shot["mode"] = "t2va"
     plan = dict(project_id="Canvas_" + job["id"], method=job["method"], loras=job["effects"],
                 fps=24, target_frames=n, work_size=[864, 480], preview_size=[864, 480],
                 audio="", shots=[shot])

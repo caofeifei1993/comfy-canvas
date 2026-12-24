@@ -244,6 +244,16 @@ const legacy = {
     await $('#redo').click();
     assert.deepEqual(await payloads(), narrated);
     assert.ok((await payloads()).every((p) => p.audio && p.clip && !p.soundtrack));
+    await shot(1).locator('[data-do=t2va]').click();
+    const textOnly = await payloads();
+    assert.equal(textOnly[1].mode, 't2va');
+    assert.deepEqual(textOnly[1].refs, []);
+    assert.ok(!textOnly[1].audio && !textOnly[1].clip && !textOnly[1].soundtrack);
+    assert.deepEqual(textOnly[0], narrated[0]);
+    assert.ok(await shot(1).locator('.socket.in').isHidden());
+    await shot(1).locator('[data-do=ref2va]').click();
+    assert.deepEqual(await payloads(), narrated);
+    console.log('PASS text-only video omits shared assets and restores links when switching back');
     await shot(1).locator('[data-do=fl2va]').click();
     const mixed = await payloads();
     assert.ok(mixed[0].audio && mixed[0].clip);
