@@ -1,3 +1,5 @@
+import { jobTrash } from './job-trash.js';
+import { generationQueue } from './queue.js';
 import { bindEditor } from './opencut.js';
 import { editHistory } from './edits.js';
 import { openWorkspace, bindProjects } from './projects.js';
@@ -35,6 +37,7 @@ import {
   openStatus,
   label,
   jobControls,
+  removeRecordButton,
   askResume,
   stages,
   progress,
@@ -97,6 +100,7 @@ const panels = new Map(),
   pendingImages = new Set();
 const selection = workspace && shotSelection(board, panels, workspace, {
   move: beginGroupMove,
+  enqueue: enqueueSelection,
   duplicate: duplicateSelection,
   remove: confirmRemoveSelection,
 });
@@ -891,7 +895,10 @@ function renderJob(s, redraw = true) {
       node(s, 'result', '');
     }
     const result = group.result;
-    if (result.dataset.state !== j.state || result.dataset.id !== j.id || j.state === 'running') {
+    const rank = j.state === 'queued' ? label(j) : '';
+    if (result.dataset.state !== j.state || result.dataset.id !== j.id || j.state === 'running' ||
+        result.dataset.rank !== rank) {
+      result.dataset.rank = rank;
       result.dataset.state = j.state;
       result.dataset.id = j.id;
       result.innerHTML =
@@ -900,7 +907,7 @@ function renderJob(s, redraw = true) {
           ? '<button class="port socket out output-port" data-socket="output" aria-label="拖到下一个镜头取帧" title="拖到镜头或空白处，自动提取尾帧"></button>' +
             '<button class="port socket out upscale-out" data-socket="up-out" aria-label="拖出原片连接超分" title="拖到空白处新建超分节点，或接到已有超分节点"></button>'
           : '') +
-        head(s, 'Film', '视频输出', '<span class="small">' + j.duration + ' 秒 · 24 fps</span>') +
+        head(s, 'Film', '视频输出', '<span class="small">' + j.duration + ' 秒 · 24 fps</span>' + removeRecordButton(j, true)) +
         (j.state === 'done'
           ? video(j) +
             '<div class="output-branches"><button class="continue-shot" data-do="next-shot">' +
@@ -916,6 +923,11 @@ function renderJob(s, redraw = true) {
         jobControls(j, true) +
         '</div>';
     }
+  } else if (group.result) {
+    group.result.querySelector('video')?.pause();
+    group.result.remove();
+    delete group.result;
+    g.querySelector('i.port.out')?.remove();
   }
   position(s);
   if (redraw) connect();
@@ -1057,6 +1069,63 @@ function removeGroup(group, removeUpscalers = false) {
   select(board.shots[0]);
   connect();
   fit();
+}
+
+function batchInput(s) {
+  if (!board.shots.includes(s) || active(jobs[s.job]) || sending.has(s.id)) throw Error('镜头已移除或正在生成');
+  if (busy(s)) throw Error('素材正在上传，请稍候');
+  const issue = frames.blocked(s);
+  if (issue) throw Error(issue);
+  if (!s.prompt.trim()) throw Error('请先填写提示词');
+  const material = materialOf(s);
+  if (!s.frameLink && !material?.refs.length && !(isRef(s) && (material?.clip || material?.audio)))
+    throw Error('请先连接参考素材');
+  if (checkBindings(s)) throw Error('请补齐提示词引用的素材');
+  return jobInput(s, material);
+}
+
+function enqueueSelection(shots) {
+  const prepare = () => shots.map((s) => {
+    try {
+      return batchInput(s);
+    } catch (err) {
+      throw Error(shotName(s) + ' · ' + err.message);
+    }
+  });
+  try {
+    prepare();
+  } catch (err) {
+    return message(err.message);
+  }
+  const info = '将按画布顺序逐个生成，使用提交时的素材和参数。' +
+    (shots.some((s) => s.frameLink) ? '取帧镜头使用当前选帧，不等待前一幕重新生成。' : '') +
+    (status.queue?.paused ? '队列已暂停，需点击「继续队列」才会开始。' : '已有生成记录会保留。');
+  ask('将 ' + shots.length + ' 个镜头加入队列？', info, '确认加入', async () => {
+    const items = prepare();
+    for (const s of shots) {
+      sending.add(s.id);
+      renderJob(s);
+    }
+    repaintUpscalers();
+    try {
+      const submitted = await api('/api/jobs/batch', items);
+      for (const [i, job] of submitted.entries()) {
+        jobs[job.id] = job;
+        shots[i].job = job.id;
+      }
+      for (const s of shots) frames.targets(s).forEach(frames.watch);
+      save();
+      clearSelection();
+      queuePanel.open();
+      poll();
+    } finally {
+      for (const s of shots) {
+        sending.delete(s.id);
+        if (panels.has(s.id)) renderJob(s);
+      }
+      repaintUpscalers();
+    }
+  });
 }
 
 async function generate(s) {
@@ -1458,6 +1527,7 @@ nodes.addEventListener('change', (e) => {
 });
 
 function showRecords() {
+  queuePanel.close();
   const records = $('#records');
   if (!values().length) {
     records.innerHTML =
@@ -1467,6 +1537,9 @@ function showRecords() {
     return;
   }
   records.querySelector('.empty')?.remove();
+  for (const row of records.querySelectorAll('.record')) {
+    if (!jobs[row.id.slice(4)]) row.remove();
+  }
   let before = records.firstElementChild;
   for (const j of values().sort((a, b) => b.created - a.created)) {
     let el = $('#job-' + j.id);
@@ -1477,7 +1550,7 @@ function showRecords() {
       records.insertBefore(el, before);
     }
     before = el.nextElementSibling;
-    const stamp = j.state + j.stage + (j.upscaleFrames || 0);
+    const stamp = [j.state, j.stage, j.upscaleFrames, j.queuePosition, j.queuePaused].join(':');
     if (el.dataset.status !== stamp) {
       el.innerHTML = historyRow(j);
       el.dataset.status = stamp;
@@ -1523,12 +1596,41 @@ async function checkResume(j, button) {
     }
   });
 }
+let recordVersion = 0;
+const trash = jobTrash(workspace, board,
+  () => pendingImages.size || sending.size || submittingUpscale.size,
+  ({ id, job, board: saved }) => {
+    recordVersion++;
+    if (job) jobs[id] = job;
+    else delete jobs[id];
+    for (const kind of ['shots', 'upscalers']) {
+      const restored = new Set((saved?.[kind] || []).filter((n) => n.job === id).map((n) => n.id));
+      for (const node of board[kind]) {
+        if (!job && node.job === id) node.job = null;
+        if (job && !node.job && restored.has(node.id)) node.job = id;
+        if (!job && node.frameLink?.job === id) {
+          node.frameLink = { ...node.frameLink };
+          delete node.frameLink.job;
+        }
+      }
+    }
+    for (const s of board.shots) renderJob(s, false);
+    board.shots.forEach(frames.watch);
+    repaintUpscalers();
+    connect();
+    save('sync');
+    if (!drawer.hidden) showRecords();
+  });
+const queuePanel = generationQueue(closeDrawer, poll);
 function closeDrawer() {
+  queuePanel.close();
   drawer.querySelectorAll('video').forEach((el) => el.pause());
   drawer.hidden = true;
+  if (!$('#trash-list').hidden) trash.showHistory();
 }
 $('#closeDrawer').onclick = closeDrawer;
 $('#history').onclick = () => {
+  queuePanel.close();
   if (!drawer.hidden) return closeDrawer();
   drawer.hidden = false;
   showRecords();
@@ -1540,6 +1642,9 @@ document.addEventListener('click', async (e) => {
     j = jobs[key];
   try {
     switch (el.dataset.action) {
+      case 'trash':
+        trash.confirm(j);
+        break;
       case 'upscale':
         openUpscale(async (upscale) => {
           await submitUpscale(key, upscale);
@@ -1580,12 +1685,19 @@ async function poll() {
   polling = true;
   try {
     const known = new Set(Object.keys(jobs));
-    status = await api('/api/status');
+    const version = recordVersion;
+    const next = await api('/api/status');
+    if (version !== recordVersion) return;
+    status = next;
     const updated = Object.fromEntries(status.jobs.map((j) => [j.id, j]));
     // A submission can complete while an older status request is in flight.
     for (const j of values()) if (!known.has(j.id) && !updated[j.id]) updated[j.id] = j;
     for (const s of board.shots) {
       const rendered = panels.get(s.id)?.result?.dataset;
+      if (s.job && !updated[s.job] && known.has(s.job)) {
+        delete jobs[s.job];
+        renderJob(s);
+      }
       if (
         updated[s.job] &&
         (rendered?.id !== s.job ||
@@ -1612,11 +1724,11 @@ async function poll() {
     generationButton(s);
   }
   const count = values().filter(active).length;
-  $('#count').textContent = count;
-  $('#count').hidden = !count;
+  queuePanel.update(status.queue, count);
   $('#status').className = status.error ? 'warn' : 'ready';
   $('#status span').textContent = status.disconnected ? '连接异常' : status.downloading
-    ? '模型下载中' : status.error ? '环境待配置' : count ? '正在生成' : status.busyElsewhere ? '其他项目运行中' : 'ComfyUI 就绪';
+    ? '模型下载中' : status.error ? '环境待配置' : status.queue?.paused && !status.queue.running ? '队列已暂停'
+    : count ? '正在生成' : status.busyElsewhere ? '其他项目运行中' : 'ComfyUI 就绪';
 }
 $('#status').onclick = openStatus;
 $('#help').onclick = openHelp;
@@ -1767,7 +1879,7 @@ function previewWire(e) {
 }
 view.addEventListener('pointerdown', (e) => {
   if (e.button === 2 || drag) return;
-  if (!drawer.hidden) closeDrawer();
+  closeDrawer();
   const el = e.target.closest('.node'),
     m = materialFrom(e.target),
     u = el && upscaleFrom(el);
@@ -2019,6 +2131,13 @@ function canRestore(next) {
   if (pendingImages.size || sending.size || submittingUpscale.size) {
     message('正在处理素材或提交任务，请稍后再试');
     return false;
+  }
+  // An old undo step may contain a node removed before its output went to the trash.
+  if (status.app) {
+    for (const node of [...next.shots, ...next.upscalers]) {
+      if (node.job && !jobs[node.job]) node.job = null;
+      if (node.frameLink?.job && !jobs[node.frameLink.job]) delete node.frameLink.job;
+    }
   }
   const retained = new Map([...next.shots, ...next.upscalers].map((node) => [node.id, node.job]));
   if ([...board.shots, ...board.upscalers].some((node) => active(jobs[node.job]) && retained.get(node.id) !== node.job)) {

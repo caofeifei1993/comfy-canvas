@@ -135,7 +135,7 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(next_plan["next"], "mux")
         final = engine.resume_job(task["id"], next_plan)
         self.assertEqual(final["packageId"], key)
-        _, mux_job = engine.scheduler.pending.get()
+        _, mux_job = engine.scheduler.take()
         invoke = engine.invoke
 
         def mux_only(job, folder, args):

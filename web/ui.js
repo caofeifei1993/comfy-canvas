@@ -357,6 +357,8 @@ export function openHelp() {
     '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、剪辑、素材和生成记录，删除后可在回收站恢复。</p>' +
     '<p class="detail">项目名旁的箭头可撤销或重做移动、复制、删除、换素材和连线。整组操作算一步，最多 60 步。在输入框内按快捷键只编辑文字。</p>' +
     '<p class="detail">点「框选镜头」或按 B，拖动框选镜头卡和视频输出。点卡片可增减选择。拖动选中的镜头或视频输出可整体移动。在当前项目复制会沿用原素材，组内取帧线连接到副本。也可跨项目复制或批量删除，删除前会提示影响范围。按 Esc 退出框选。</p>' +
+    '<p class="detail">删除镜头会保留视频。要删除成片，请在视频输出或「生成记录」点击「删除」，在当前项目的回收站可以恢复或永久删除。OpenCut 使用中的视频需要先移出时间线和媒体库。</p>' +
+    '<p class="detail">点击顶部「生成队列」查看所有项目的运行进度、调整等待顺序或取消任务。暂停队列会让当前任务正常完成。框选多个已准备好的镜头，点「加入队列」即可批量生成。</p>' +
     '<p class="detail">把原片或超分结果拖到底部「剪辑」，或框选镜头后点「加入剪辑」。批量加入优先使用超分结果。首次使用请双击「安装剪辑.command」。</p>' +
     '<p class="detail">展开 OpenCut 后可最大化。拖边裁剪，选中片段按 S 分割，空格预览。剪辑区的撤销与画布独立。点「背景音乐」配乐，点「导出」下载视频。关闭页面前请等剪辑显示「已保存至本地」。</p>' +
     '<p class="detail">从视频输出的青色圆点拖到空白处，或点「接超分」，即可连接独立超分节点。也可从工具栏新建超分节点，再拖线连接视频输出。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理原片。</p>' +
@@ -419,6 +421,9 @@ export function label(j) {
   if (j.sourceJob && j.upscaleError) return '超分未完成';
   if (j.stage === 'upscale' && j.state === 'running')
     return '视频超分 · ' + (j.upscaleFrames || 0) + ' / ' + j.duration * 24 + ' 帧';
+  if (j.state === 'queued' && j.queuePosition) {
+    return (j.queuePaused ? '队列已暂停' : j.sourceJob ? '等待超分' : '等待生成') + ' · 第 ' + j.queuePosition + ' 位';
+  }
   if (j.sourceJob && j.state === 'queued') return '等待超分';
   if (j.state === 'done' && j.upscaleReady) return '超分完成';
   return {
@@ -479,6 +484,15 @@ document.addEventListener('click', (e) => {
 function act(j, action, text) {
   return '<button class="action" data-job="' + j.id + '" data-action="' + action + '">' + text + '</button>';
 }
+export function removeRecordButton(j, compact = false) {
+  if (!prefix || !['done', 'failed', 'cancelled'].includes(j.state)) return '';
+  if (compact) {
+    const name = j.state === 'done' ? '删除视频' : '删除记录';
+    return '<button class="remove-output" data-job="' + esc(j.id) + '" data-action="trash" title="' + name +
+      '" aria-label="' + name + '">' + icon('Trash2') + '</button>';
+  }
+  return act(j, 'trash', icon('Trash2') + '删除');
+}
 export function jobControls(j, onCanvas = false) {
   if (j.state === 'stopping') return '';
   if (['running', 'queued'].includes(j.state)) return act(j, 'cancel', '停止');
@@ -510,7 +524,7 @@ export function historyRow(j) {
     esc(label(j)) +
     '<div class="spacer"></div><time>' +
     esc(date) +
-    '</time></div>' +
+    '</time>' + removeRecordButton(j) + '</div>' +
     (j.state === 'done'
       ? video(j)
       : j.state === 'running' && j.stage === 'upscale'

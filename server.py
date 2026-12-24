@@ -114,6 +114,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def project_api(self, projects, path):
         if self.command in ("GET", "HEAD"):
+            if match := re.fullmatch(f"/api/projects/({ID})/job-trash", path):
+                return self.reply(projects.recycled(match[1]))
+            if path == "/api/projects/queue":
+                return self.reply(projects.queue_view())
             if path in ("/api/projects", "/api/status"):
                 return self.reply(projects.listing())
             if match := re.fullmatch(f"/api/projects/({ID})", path):
@@ -123,6 +127,10 @@ class Handler(BaseHTTPRequestHandler):
             require(0 < n <= MAX_BOARD, "项目数据过大，单次上限 12 MiB")
             data = json.loads(self.rfile.read(n))
             require(isinstance(data, dict), "项目参数无效")
+            if match := re.fullmatch(f"/api/projects/({ID})/jobs/({JOB_PATTERN})/(trash|restore|purge)", path):
+                return self.reply(projects.change_record(match[1], match[2], match[3], data))
+            if path == "/api/projects/queue":
+                return self.reply(projects.queue_view(data))
             if path == "/api/projects":
                 return self.reply(projects.create(data.get("name")), 201)
             if path == "/api/projects/import":
@@ -188,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.file(engine.jobs / match[1] / "video.mp4")
         else:
             n = int(self.headers.get("Content-Length", "0"))
+            if path == "/api/jobs/batch":
+                require(0 < n <= MAX_BOARD, "请分批提交镜头")
+                return self.reply(engine.add_many(json.loads(self.rfile.read(n))), 202)
             if path == "/api/opencut/media":
                 return self.reply(oc_storage.upload(engine, self.rfile, n))
             if path == "/api/opencut":

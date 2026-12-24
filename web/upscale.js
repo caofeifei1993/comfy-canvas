@@ -1,5 +1,5 @@
 // A manual post-process has its own settings and job. It never enters jobInput().
-import { esc, icon, jobControls, label, readPreset, srFields, video } from './ui.js';
+import { esc, icon, jobControls, removeRecordButton, label, readPreset, srFields, video } from './ui.js';
 
 export function createUpscaleCard(number, onPreset) {
   const card = document.createElement('article');
@@ -25,7 +25,7 @@ export function createUpscaleCard(number, onPreset) {
 }
 
 export function paintUpscaleCard(card, { source, original, job, preset, locked, busy, ready, missingModel }) {
-  const stale = job && job.sourceJob !== original?.id;
+  const stale = job && original && job.sourceJob !== original.id;
   const done = !stale && job?.state === 'done' && job.upscaleReady;
   const name = source
     ? source + (original?.state === 'done' ? ' · 原片 · ' + original.duration + ' 秒' : ' · 等待成片')
@@ -66,7 +66,7 @@ export function paintUpscaleCard(card, { source, original, job, preset, locked, 
       `<div class="row up-complete">${icon('CloudCheck')}超分完成
       <div class="spacer"></div>
       <button class="action" data-job="${esc(job.id)}" data-action="reveal">${icon('FolderOpen')}目录</button>
-      <button class="action" data-do="up-edit">${icon('SlidersHorizontal')}调整参数</button></div>`;
+      <button class="action" data-do="up-edit">${icon('SlidersHorizontal')}调整参数</button>${removeRecordButton(job, true)}</div>`;
   } else {
     const error = !stale && (job?.upscaleError || job?.error);
     const hint =

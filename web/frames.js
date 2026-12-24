@@ -29,6 +29,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     const source = sourceOf(link);
     if (!source) return '找不到上一幕，请重新连接';
     const job = jobOf(source);
+    if (!source.job) return link.asset ? '' : '等待上一幕重新生成';
     if (!job) return '正在核对上一幕';
     if (job.state === 'done') {
       if (link.asset && link.job === job.id) return '';
@@ -49,7 +50,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     const problem = blocked(s),
       error = attempts.get(link)?.error;
     const clamped = link.pick != null && link.index < link.pick;
-    const previous = job && ['failed', 'cancelled'].includes(job.state);
+    const previous = !source?.job || (job && ['failed', 'cancelled'].includes(job.state));
     const role = isRef(s) ? '参考图 ' + ((materialOf(s)?.refs.length || 0) + 1) : '首帧';
     const desc =
       problem ||

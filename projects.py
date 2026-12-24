@@ -14,6 +14,7 @@ from pathlib import Path
 
 from engine import Engine, Scheduler, read_json, require, write_json
 from shot_copy import ShotCopy
+import job_trash
 
 ORIGINAL = "0" * 32
 ID = r"[0-9a-f]{32}"
@@ -134,6 +135,67 @@ class Projects:
                 default=self.default,
                 original=ORIGINAL if ORIGINAL in self.entries else None,
             )
+
+    def queue_view(self, command=None):
+        """Only this explicit queue view combines active work from multiple projects."""
+        with self.lock, self.scheduler.lock:
+            if command is not None:
+                action = command.get("action")
+                if action in ("pause", "resume"):
+                    self.scheduler.pause(action == "pause")
+                else:
+                    key, job_id = command.get("project"), command.get("job")
+                    require(isinstance(key, str) and isinstance(job_id, str), "任务编号无效")
+                    self.entry(key)
+                    engine = self.engines[key]
+                    job = engine.records.get(job_id)
+                    require(job, "未找到本项目的任务")
+                    if action == "stop":
+                        require(job["state"] == "running", "任务已不在运行")
+                        engine.cancel(job_id)
+                    elif action == "cancel":
+                        require(job["state"] == "queued", "任务已离开等待队列，未取消")
+                        engine.cancel(job_id)
+                    else:
+                        self.scheduler.pending.move(engine, job, action)
+            projects = {engine: self.entries[key] for key, engine in self.engines.items()}
+
+            def row(engine, job):
+                meta = projects[engine]
+                item = {k: job[k] for k in ("id", "state", "stage", "started", "created", "duration",
+                        "shotId", "sourceJob", "upscale", "resumeFrom", "mode", "method", "seed") if k in job}
+                shots = (meta["board"] or {}).get("shots", [])
+                target = job.get("sourceJob", job["id"])
+                shot = next((s for s in shots if s.get("job") == target), None)
+                if not shot and job.get("shotId"):
+                    shot = next((s for s in shots if s.get("id") == job["shotId"]), None)
+                item.update(project=meta["id"], name=meta["name"], index=shot.get("index") if shot else None,
+                            prompt=job.get("prompt", "")[:160])
+                engine.progress(item)
+                return item
+
+            running = [row(engine, j) for engine in projects for j in engine.records.values()
+                       if j["state"] in ("running", "stopping")]
+            waiting = [row(engine, job) for engine, job in self.scheduler.pending.waiting()]
+            return dict(paused=self.scheduler.paused, running=running, waiting=waiting)
+
+    def recycled(self, key):
+        with self.lock:
+            self.entry(key)
+            return job_trash.list_recycled(self.engines[key])
+
+    def change_record(self, key, job_id, action, data):
+        with self.lock, self.scheduler.lock:
+            item = self.entry(key)
+            if data.get("revision") != item["revision"]:
+                raise Conflict("项目已在其他窗口更新，请刷新后再操作")
+            require(not self.writers[key], "项目正在保存或提交任务，请稍后再试")
+            require(not self.scheduler.closing, "服务正在关闭")
+
+            def publish(board):
+                return self.update(item, board=board, lastWrite=None)["revision"]
+
+            return job_trash.change(self.engines[key], item["board"], job_id, action, publish)
 
     def entry(self, key):
         require(key in self.entries, "项目已移入回收站或不存在，请刷新项目列表")

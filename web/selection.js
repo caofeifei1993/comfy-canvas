@@ -65,6 +65,7 @@ export function shotSelection(board, panels, workspace, actions) {
     $('#selection-actions').hidden = !ids.size;
     $('#selection-count').textContent = ids.size ? '已选 ' + ids.size + ' 个镜头' : '拖动框选，点镜头增减';
   }
+  $('#queue-selection').onclick = () => actions.enqueue(chosen());
   $('#cut-selection').onclick = () => workspace.cutShots(chosen());
   $('#copy-selection').onclick = () => workspace.copyShots(chosen());
   $('#duplicate-selection').onclick = () => actions.duplicate(chosen());

@@ -207,13 +207,36 @@ class Cancelled(Exception):
     pass
 
 
+class PendingJobs(queue.Queue):
+    """Keep order and dispatch in the same FIFO. Cancelled entries never get a position."""
+
+    def waiting(self):
+        with self.mutex:
+            return [(engine, job) for engine, job in self.queue if job["state"] == "queued"]
+
+    def move(self, engine, job, action):
+        require(action in ("first", "up", "down"), "无效的排序操作")
+        with self.mutex:
+            slots = [i for i, (_, j) in enumerate(self.queue) if j["state"] == "queued"]
+            index = next((i for i, slot in enumerate(slots)
+                          if self.queue[slot][0] is engine and self.queue[slot][1] is job), None)
+            require(index is not None, "该任务已离开等待队列")
+            target = {"first": 0, "up": index - 1, "down": index + 1}[action]
+            require(0 <= target < len(slots), "任务位置已变化，请刷新后重试")
+            item = self.queue[slots[index]]
+            del self.queue[slots[index]]
+            self.queue.insert(slots[target], item)
+
+
 class Scheduler:
-    """All projects share one FIFO worker, one download manager and one device."""
+    """All projects share one worker, one download manager and one device."""
 
     def __init__(self, *, start=True):
         self.lock = threading.RLock()
         self.engines = set()
-        self.pending = queue.Queue()
+        self.pending = PendingJobs()
+        self.ready = threading.Condition(self.lock)
+        self.paused = False
         self.transfers = Transfers()
         self.closing = False
         if start:
@@ -223,9 +246,30 @@ class Scheduler:
         with self.lock:
             return any(engine.busy() for engine in self.engines)
 
+    def enqueue(self, engine, job):
+        with self.ready:
+            self.pending.put((engine, job))
+            self.ready.notify()
+
+    def pause(self, paused):
+        with self.ready:
+            self.paused = paused
+            self.ready.notify()
+
+    def take(self):
+        # Pause, reorder, cancel and claiming the next job share one lock.
+        with self.ready:
+            while True:
+                self.ready.wait_for(lambda: not self.paused and not self.pending.empty())
+                engine, job = self.pending.get_nowait()
+                if job["state"] == "queued":
+                    engine.change(job, state="running", stage="prepare", started=time.time())
+                    return engine, job
+                self.pending.task_done()
+
     def worker(self):
         while True:
-            engine, job = self.pending.get()
+            engine, job = self.take()
             try:
                 engine.process_job(job)
             finally:
@@ -283,16 +327,41 @@ class Engine:
             self.scheduler.closing = True
 
     def add(self, params):
-        job = make_job(params, self.assets)
+        return self.add_many([params])[0]
+
+    def add_many(self, items):
+        require(isinstance(items, list) and items, "请选择需要生成的镜头")
+        jobs = [make_job(item, self.assets) for item in items]
+        ids = {job.get("shotId") for job in jobs}
+        require(len(jobs) == 1 or (None not in ids and len(ids) == len(jobs)), "镜头编号缺失或重复")
         with self.lock:
             require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
-            preflight(self.data, job, queued=self.scheduler.busy())
-            (self.jobs / job["id"]).mkdir()
-            self.change(job)
-            self.records[job["id"]] = job
-            self.scheduler.pending.put((self, job))
-            return job.copy()
+            require(not any(j.get("shotId") in ids and j.get("shotId") and not j.get("sourceJob")
+                            and j["state"] in ACTIVE for j in self.records.values()), "镜头已有任务，请查看生成队列")
+            busy = self.scheduler.busy()
+            checked = set()
+            for job in jobs:
+                route = (job["mode"], job["method"], tuple(job["effects"]))
+                if route not in checked:
+                    preflight(self.data, job, queued=busy)
+                    checked.add(route)
+            # Publish only when all inputs are valid and every record has been written.
+            created = []
+            try:
+                for job in jobs:
+                    folder = self.jobs / job["id"]
+                    folder.mkdir()
+                    created.append(folder)
+                    self.change(job)
+            except Exception:
+                for folder in created:
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
+            for job in jobs:
+                self.records[job["id"]] = job
+                self.scheduler.enqueue(self, job)
+            return [job.copy() for job in jobs]
 
     def resume_plan(self, key):
         with self.lock:
@@ -334,7 +403,7 @@ class Engine:
                 with self.lock:
                     target.rename(self.jobs / job["id"])
                     self.records[job["id"]] = job
-                    self.scheduler.pending.put((self, job))
+                    self.scheduler.enqueue(self, job)
                     return job.copy()
         finally:
             with self.lock:
@@ -363,7 +432,7 @@ class Engine:
             shutil.copyfile(folder/"video.mp4", target/"video.mp4")
             self.change(job)
             self.records[job["id"]] = job
-            self.scheduler.pending.put((self, job))
+            self.scheduler.enqueue(self, job)
             return job.copy()
 
     def cancel(self, key):
@@ -376,9 +445,28 @@ class Engine:
                 self.change(job, state="stopping")
             return job.copy()
 
+    def progress(self, job):
+        if job["state"] == "running" and job["stage"] == "execute":
+            logs = self.jobs / job["id"] / "H3/记录"
+            job["stage"] = next((s for s in STAGES if not (logs / f"{s}.成功.json").exists()), "mux")
+        if job["state"] == "running" and job.get("stage") == "upscale":
+            try:
+                job["upscaleFrames"] = int((self.jobs/job["id"]/"upscale.progress").read_text())
+            except (OSError, ValueError):
+                pass
+
     def snapshot(self):
         with self.lock:
             jobs = sorted((j.copy() for j in self.records.values()), key=lambda j: -j["created"])
+            waiting = self.scheduler.pending.waiting()
+            positions = {j["id"]: i for i, (engine, j) in enumerate(waiting, 1) if engine is self}
+            for job in jobs:
+                if job["id"] in positions:
+                    job["queuePosition"] = positions[job["id"]]
+                    job["queuePaused"] = self.scheduler.paused
+            running = sum(j["state"] in ("running", "stopping")
+                          for engine in self.scheduler.engines for j in engine.records.values())
+            queue_info = dict(paused=self.scheduler.paused, waiting=len(waiting), running=running)
         error = ""
         busy = self.scheduler.busy()
         if not busy:
@@ -387,14 +475,7 @@ class Engine:
             except (OSError, ValueError) as exc:
                 error = str(exc)
         for job in jobs:
-            if job["state"] == "running" and job["stage"] == "execute":
-                logs = self.jobs / job["id"] / "H3/记录"
-                job["stage"] = next((s for s in STAGES if not (logs / f"{s}.成功.json").exists()), "mux")
-            if job["state"] == "running" and job.get("stage") == "upscale":
-                try:
-                    job["upscaleFrames"] = int((self.jobs/job["id"]/"upscale.progress").read_text())
-                except (OSError, ValueError):
-                    pass
+            self.progress(job)
         ready = not ref2va.missing_weights()
         transfer = self.transfers.status.copy()
         downloading = transfer["state"] == "running"
@@ -402,7 +483,7 @@ class Engine:
         if downloading and transfer.get("group") in ("ref2va", "all") and transfer.get("total"):
             progress = round(transfer["received"] * 100 / transfer["total"], 1)
         return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
-                    refProgress=progress, downloading=downloading,
+                    refProgress=progress, downloading=downloading, queue=queue_info,
                     busyElsewhere=busy and not any(j["state"] in ACTIVE for j in jobs),
                     free=round(shutil.disk_usage(self.data).free / 2**30, 1))
 
@@ -471,11 +552,12 @@ class Engine:
             (folder/"upscale.partial.mp4").unlink(missing_ok=True)
 
     def process_job(self, job):
-        with self.lock:
-            if job["state"] != "queued":
-                return
-            self.change(job, state="running", stage="prepare", started=time.time())
+        # Only Scheduler.take() may transition a waiting task to running.
+        if job["state"] not in ("running", "stopping"):
+            return
         try:
+            if job["state"] == "stopping":
+                raise Cancelled
             if not job.get("sourceJob"):
                 self.render(job)
             if job.get("upscale"):

@@ -101,8 +101,11 @@ def select_jobs(nodes, records):
         if job["state"] != "done":
             continue
         found[key] = deepcopy(job)
-        if job.get("sourceJob"):
+        if job.get("sourceJob") in records:
             seeds.add(job["sourceJob"])
+        elif job.get("sourceJob"):
+            # Standalone upscales carry their own video.mp4 even after the parent was deleted.
+            found[key].pop("sourceJob")
         seeds.update(children[key])
     # Label legacy outputs on the copy only, so later re-renders retain their history.
     for shot in nodes["shots"]:
