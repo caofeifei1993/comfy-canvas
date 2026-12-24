@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from .options import DB, EFFECTS, METHODS
-from .paths import HERE, MODELS
+from .paths import COMFY, HERE, MODELS
 
 H3 = json.loads((HERE / "models.json").read_text(encoding="utf-8"))
 FILES = {**H3, **{"loras/" + row["file"]: row for row in DB.values()}}
@@ -73,8 +73,18 @@ def checksum(path, cancel=None):
     return sha.hexdigest()
 
 
-def installed(rel):
+def model_path(rel):
+    """ComfyUI searches our shared directory before its own model tree."""
     path = MODELS / rel
+    if rel in FILES and not rel.startswith("upscale_models/") and not path.exists():
+        alternate = COMFY / "models" / rel
+        if alternate.is_file():
+            return alternate
+    return path
+
+
+def installed(rel):
+    path = model_path(rel)
     try:
         return path.is_file() and path.stat().st_size == FILES[rel]["size"]
     except OSError:
@@ -88,7 +98,7 @@ def required(route, effects=()):
 def check_files(route, effects=(), *, verify=False):
     paths = []
     for rel in required(route, effects):
-        path = MODELS / rel
+        path = model_path(rel)
         if not installed(rel):
             raise ValueError(f"缺少模型或大小不符 {rel}，请在「环境与模型」下载")
         if verify and checksum(path) != FILES[rel]["sha256"]:

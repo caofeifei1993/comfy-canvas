@@ -199,6 +199,18 @@ export function openUpscale(onSubmit, job) {
   };
 }
 export function openSettings(s, onSave) {
+  if (s.videoApi) {
+    dialog('视频 API 参数', '<form><p class="detail">' + esc(s.videoApi.model) + ' · ' + esc(s.videoApi.host) +
+      '<br>尺寸和时长可在镜头上选择。本机采样、种子和效果不会发送给服务商。</p>' +
+      srFields(s.upscale, 'auto', null, s.size) + '<button class="primary">保存参数</button></form>');
+    body.querySelector('form').onsubmit = (e) => {
+      e.preventDefault();
+      s.upscale = readPreset(new FormData(e.target));
+      modal.close();
+      onSave();
+    };
+    return;
+  }
   dialog(
     '生成参数',
     '<form><label class="field">采样方案<select name="method">' +
@@ -419,6 +431,11 @@ export function openHelp() {
 }
 
 export const stages = {
+  api_submit: '提交视频 API',
+  api_queued: '服务商排队中',
+  api_running: '服务商生成中',
+  api_download: '取回成片',
+  api_convert: '整理视频',
   prepare: '准备输入',
   verify: '核对工作流',
   execute: '启动 ComfyUI',
@@ -476,7 +493,9 @@ export function progress(j) {
     esc(label(j)) +
     '</strong>' +
     (j.state === 'running'
-      ? '<div class="steps">' +
+      ? j.provider === 'api' && !j.sourceJob
+        ? '<p>' + esc(j.model) + ' · 已用时 ' + elapsed + '</p>'
+        : '<div class="steps">' +
         (j.upscale ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4])
           .map((i) => '<i class="' + (i < index ? 'ok' : i === index ? 'now' : '') + '"></i>')
           .join('') +
@@ -550,7 +569,7 @@ export function jobControls(j, onCanvas = false) {
       (j.state === 'done' ? `<a class="action" download href="${path}">${icon('Download')}${image ? '原图' : '原片'}</a>` : '');
   }
   return (
-    (j.state === 'failed' && !j.sourceJob ? act(j, 'resume', '继续生成') : '') +
+    (j.state === 'failed' && !j.sourceJob && j.provider !== 'api' ? act(j, 'resume', '继续生成') : '') +
     act(j, 'reveal', icon('FolderOpen') + '目录') +
     (j.state === 'done'
       ? act(j, 'upscale', onCanvas ? '直接超分' : '超分') +
@@ -607,8 +626,8 @@ export function historyRow(j) {
     esc(j.prompt) +
     '</p><p class="detail">' +
     (j.sourceAsset ? esc(assetDetails(j)) : (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') +
-      esc(methodName(j.method)) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) +
-      ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed)) +
+      esc(j.model || methodName(j.method)) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) +
+      ' · ' + esc(j.duration) + ' 秒' + (j.seed == null ? '' : ' · 种子 ' + esc(j.seed))) +
     '</p>' +
     (j.resumeFrom
       ? '<p class="detail">续跑自 ' + esc(j.resumeFrom.slice(0, 8)) +

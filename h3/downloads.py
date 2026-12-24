@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
-from .catalog import FILES, GROUPS, LABELS, MODELS, checksum, installed
+from .catalog import FILES, GROUPS, LABELS, MODELS, checksum, installed, model_path
 
 RESERVE = 9 * 1024**3
 
@@ -113,6 +113,7 @@ def download(group, report, cancel):
             path = MODELS / name
             item = FILES[name]
             if name not in plan["missing"]:
+                path = model_path(name)
                 report(name, done, plan["bytes"], "校验已有文件")
                 if checksum(path, cancel) != item["sha256"]:
                     raise ValueError("已有文件摘要不符，请移走后重试 " + name)

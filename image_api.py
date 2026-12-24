@@ -1,6 +1,7 @@
 """Local configuration and a small OpenAI-compatible Images client."""
 import base64
 import binascii
+from contextlib import contextmanager
 import ctypes as ct
 import http.client
 import ipaddress
@@ -17,7 +18,7 @@ DEFAULT_MODEL = "gpt-image-2.6-flare"
 MAX_IMAGE = 25 * 1024**2
 
 
-def keychain(action, value=None):
+def keychain(action, value=None, *, service=b"local.framecanvas.image-api"):
     """One generic-password item in the user's default macOS Keychain. No CLI secrets."""
     if sys.platform != "darwin":
         if action == "save":
@@ -25,7 +26,7 @@ def keychain(action, value=None):
         return None
     security = ct.CDLL("/System/Library/Frameworks/Security.framework/Security")
     cf = ct.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-    service, account = b"local.framecanvas.image-api", b"image-provider"
+    account = b"image-provider" if service == b"local.framecanvas.image-api" else b"video-provider"
     query = (None, len(service), service, len(account), account)
     size, data, item = ct.c_uint32(), ct.c_void_p(), ct.c_void_p()
     result = security.SecKeychainFindGenericPassword(
@@ -135,8 +136,9 @@ def read_limited(response, limit):
     return blob
 
 
-def fetch_image(url):
-    """Download only public HTTPS images, without credentials or redirects."""
+@contextmanager
+def public_media(url):
+    """Open a public HTTPS result without forwarding credentials or following redirects."""
     if not isinstance(url, str) or not url.isascii() or len(url) > 8192:
         raise ValueError("图片链接无效")
     parts = urlsplit(url)
@@ -156,9 +158,14 @@ def fetch_image(url):
             res = conn.getresponse()
             if res.status != 200:
                 raise ValueError("下载生成图片失败，请检查服务商返回的链接")
-            return read_limited(res, MAX_IMAGE)
+            yield res
     finally:
         conn.close()
+
+
+def fetch_image(url):
+    with public_media(url) as res:
+        return read_limited(res, MAX_IMAGE)
 
 
 def generate(config, job):

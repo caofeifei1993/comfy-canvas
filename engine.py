@@ -22,6 +22,8 @@ from h3 import catalog, diagnostics, video as video_sizes
 from h3.downloads import Transfers
 import image_api
 import image_generation
+import video_api
+import video_models
 import media
 import ref2va
 import resume as recovery
@@ -87,7 +89,11 @@ def make_job(params, assets):
     mode = params.get("mode", "fl2va")
     require(mode in ("t2va", "fl2va", "ref2va"), "生成模式无效")
     size = params.get("size", video_sizes.DEFAULT)
-    video_sizes.dimensions(size)
+    require(params.get("provider", "local") in ("local", "api"), "未知的视频服务")
+    api = params.get("provider") == "api"
+    require(api == (params.get("videoApi") is not None), "视频模型信息不完整，请重新选择")
+    if not api:
+        video_sizes.dimensions(size)
     ref_mode = mode == "ref2va"
     refs = params.get("refs", [])
     clip, audio = params.get("clip"), params.get("audio")
@@ -116,11 +122,14 @@ def make_job(params, assets):
     require(not ref_mode or method == "pika6", "Ref2VA 使用专用 Pika 6 步加速")
     duration = params.get("duration", 5)
     seed = params.get("seed")
-    if seed is None:
+    if seed is None and not api:
         seed = secrets.randbits(32)
     effects = params.get("effects", [])
-    require(type(duration) is int and 5 <= duration <= 15, "时长需为 5 到 15 秒的整数")
-    require(type(seed) is int and 0 <= seed < 2**32, "种子需为 0 到 4294967295 的整数")
+    require(type(duration) is int and (api or 5 <= duration <= 15), "请选择有效的视频时长")
+    if api:
+        require(seed is None and not effects, "视频 API 不使用本机种子和效果")
+    else:
+        require(type(seed) is int and 0 <= seed < 2**32, "种子需为 0 到 4294967295 的整数")
     require(method in METHODS, "不支持的采样配置")
     require(isinstance(effects, list) and all(v in EFFECTS for v in effects)
             and len(set(effects)) == len(effects)
@@ -138,7 +147,14 @@ def make_job(params, assets):
         job["upscale"] = preset
     if clip:
         job.update(clipDuration=round(int(video_track["nb_frames"])/24,2),clipHasAudio=has_audio)
-    if ref_mode:
+    if api:
+        selected = params["videoApi"]
+        require(isinstance(selected, dict) and selected.get("provider") in video_models.SERVICES
+                and isinstance(selected.get("model"), str), "请选择有效的视频 API 模型")
+        job.update(provider="api", model=selected["model"], videoApi=selected)
+        job.pop("method")
+        video_api.validate(job, assets)
+    elif ref_mode:
         ref2va.reference_prompt(job)
     return job
 
@@ -269,6 +285,7 @@ class Scheduler:
         self.paused = False
         self.transfers = Transfers()
         self.image_credentials = image_api.Credentials()
+        self.video_profiles = video_models.Profiles()
         self.closing = False
         if start:
             threading.Thread(target=self.worker, daemon=True, name="H3").start()
@@ -322,6 +339,7 @@ class Engine:
         self.transfers = self.scheduler.transfers
         self.records = {}
         self.image_requests = {}
+        self.video_requests = {}
         self.resuming = set()
         for path in self.jobs.glob("*/job.json"):
             job = read_json(path)
@@ -337,6 +355,12 @@ class Engine:
                         self.change(job, state="failed", error="生图中断，未自动重投。使用 API 时请先核对服务商记录。")
                 elif job.get("stage") == "upscale" and (path.parent / original).is_file():
                     self.change(job, state="done", upscaleError="上次超分中断，已保留原片")
+                elif job.get("provider") == "api":
+                    if (path.parent / original).is_file():
+                        self.change(job, state="done", ended=time.time())
+                    else:
+                        self.change(job, state="failed", error="视频 API 任务中断，未自动重投。请先核对服务商记录。")
+                    video_api.cleanup(path.parent)
                 else:
                     self.change(job, state="failed", error="上次服务中断，未自动重投。可点「继续生成」检查缓存。")
         with self.lock:
@@ -369,7 +393,14 @@ class Engine:
 
     def add_many(self, items):
         require(isinstance(items, list) and items, "请选择需要生成的镜头")
-        jobs = [make_job(item, self.assets) for item in items]
+        jobs, configs = [], {}
+        for item in items:
+            require(isinstance(item, dict), "请求格式错误")
+            config = self.scheduler.video_profiles.snapshot(item.get("videoApi")) if item.get("provider") == "api" else None
+            job = make_job(item, self.assets)
+            jobs.append(job)
+            if config:
+                configs[job["id"]] = config
         ids = {job.get("shotId") for job in jobs}
         require(len(jobs) == 1 or (None not in ids and len(ids) == len(jobs)), "镜头编号缺失或重复")
         with self.lock:
@@ -380,6 +411,8 @@ class Engine:
             busy = self.scheduler.busy()
             checked = set()
             for job in jobs:
+                if job["id"] in configs:
+                    continue
                 route = (job["mode"], job["method"], tuple(job["effects"]))
                 if route not in checked:
                     preflight(self.data, job, queued=busy)
@@ -396,6 +429,7 @@ class Engine:
                 for folder in created:
                     shutil.rmtree(folder, ignore_errors=True)
                 raise
+            self.video_requests.update(configs)
             for job in jobs:
                 self.records[job["id"]] = job
                 self.scheduler.enqueue(self, job)
@@ -406,6 +440,7 @@ class Engine:
             src = self.records.get(key)
             require(src and src["state"] == "failed", "只能继续失败的生成任务")
             require(src.get("mode") != "txt2img", "图片任务请从生成记录重新提交")
+            require(src.get("provider") != "api", "视频 API 不能从本地缓存续跑，请先核对服务商任务")
             require(not any(j.get("resumeFrom") == key and j["state"] != "cancelled"
                             for j in self.records.values()), "已有续跑记录，请查看最新一次续跑任务")
             job = src.copy()
@@ -488,6 +523,21 @@ class Engine:
         finally:
             (folder / "image.partial.png").unlink(missing_ok=True)
 
+    def generate_video_api(self, job):
+        folder = self.jobs / job["id"]
+        with self.lock:
+            config = self.video_requests.pop(job["id"], None)
+            require(config, "视频 API 配置已失效")
+            if job["state"] == "stopping":
+                raise Cancelled
+            self.change(job, stage="api_submit")
+        try:
+            self.invoke(job, folder, [sys.executable, "-B", str(ROOT / "video_api.py")],
+                        private_input=json.dumps(config).encode())
+            self.change(job, frames=media.frame_count(folder / "video.mp4"))
+        finally:
+            video_api.cleanup(folder)
+
     def enhance_existing(self, key, params):
         require(isinstance(params, dict), "参数无效")
         preset = params.get("upscale")
@@ -503,7 +553,7 @@ class Engine:
             require((folder/"video.mp4").is_file(), "找不到原片")
             job = {k: v for k, v in src.items() if k in (
                 "mode", "refs", "audio", "clip", "clipHasAudio", "clipDuration", "soundtrack",
-                "duration", "size", "method", "effects", "prompt", "seed")}
+                "duration", "size", "method", "effects", "prompt", "seed", "model", "provider", "videoApi", "frames")}
             require(not src.get("sourceAsset"), "请从原素材发起超分")
             return self._enqueue_upscale(folder/"video.mp4", dict(job, sourceJob=key, upscale=preset))
 
@@ -558,12 +608,20 @@ class Engine:
             require(job and job["state"] in ACTIVE, "任务已结束")
             if job["state"] == "queued":
                 self.image_requests.pop(key, None)
+                self.video_requests.pop(key, None)
                 self.change(job, state="cancelled", ended=time.time())
             else:
                 self.change(job, state="stopping")
             return job.copy()
 
     def progress(self, job):
+        if job["state"] == "running" and job.get("stage") == "api_submit":
+            try:
+                phase = (self.jobs / job["id"] / "video-api.stage").read_text()
+                if phase in video_api.PROGRESS:
+                    job["stage"] = "api_" + phase
+            except OSError:
+                pass
         if job["state"] == "running" and job["stage"] == "execute":
             logs = self.jobs / job["id"] / "H3/记录"
             job["stage"] = next((s for s in STAGES if not (logs / f"{s}.成功.json").exists()), "mux")
@@ -601,6 +659,7 @@ class Engine:
         if downloading and transfer.get("group") in ("ref2va", "all") and transfer.get("total"):
             progress = round(transfer["received"] * 100 / transfer["total"], 1)
         return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
+                    videoModels=dict(local=video_models.local_models(), api=self.scheduler.video_profiles.choices()),
                     videoSizes=list(video_sizes.PRESETS), refProgress=progress, downloading=downloading, queue=queue_info,
                     busyElsewhere=busy and not any(j["state"] in ACTIVE for j in jobs),
                     free=round(shutil.disk_usage(self.data).free / 2**30, 1))
@@ -686,7 +745,10 @@ class Engine:
             if job.get("mode") == "txt2img":
                 self.generate_image(job)
             elif not (job.get("sourceJob") or job.get("sourceAsset")):
-                self.render(job)
+                if job.get("provider") == "api":
+                    self.generate_video_api(job)
+                else:
+                    self.render(job)
             if job.get("upscale"):
                 self.postprocess(job)
         except Cancelled:
@@ -697,3 +759,4 @@ class Engine:
             self.change(job, state="done", ended=time.time())
         finally:
             self.image_requests.pop(job["id"], None)
+            self.video_requests.pop(job["id"], None)

@@ -59,6 +59,7 @@ const legacy = {
       if (req.method() === 'GET') {
         if (p === '/api/status') return route.fulfill({ json: {
           jobs: [], refReady: true, error: '', videoSizes: ['864x480', '720x1280', '768x768'],
+          videoModels: { local: ['turbo8', 'pika6', 'turbo4', 'ref2va'].map((id) => ({ id, label: id, ready: true })), api: [] },
         } });
         if (p.startsWith('/assets/')) return route.fulfill({ path: path.join(web, 'scenery.svg') });
         if (p === '/' || /^\/[\w.-]+\.(?:css|js|svg)$/.test(p))
@@ -102,6 +103,11 @@ const legacy = {
     await result;
     await $('.uploading').waitFor({ state: 'detached' });
   };
+  const reloadBoard = async () => {
+    await page.reload();
+    // The canvas loads the workspace and the model list asynchronously.
+    await shot(0).getByLabel('视频模型').waitFor();
+  };
   const capture = async (name) => {
     if (process.env.QA_DIR) await page.screenshot({ path: path.join(process.env.QA_DIR, name + '.png') });
   };
@@ -115,7 +121,7 @@ const legacy = {
       },
       { legacy, legacyKey, key },
     );
-    await page.reload();
+    await reloadBoard();
     assert.equal((await board()).materials.length, 2);
     assert.deepEqual(await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), legacyKey), legacy);
     assert.equal(await $('.edge').count(), 2);
@@ -182,7 +188,7 @@ const legacy = {
     await $('#redo').click();
     assert.deepEqual(await payloads(), shared);
     assert.equal(id, uploads, 'Redo must reuse the stored asset');
-    await page.reload();
+    await reloadBoard();
     assert.deepEqual(await payloads(), shared);
     await drag(input, ref(1).locator('.preview'));
     assert.notEqual((await payloads())[1].refs[0], shared[0].refs[0]);
@@ -194,7 +200,7 @@ const legacy = {
     assert.equal(await $('.edge').count(), 2);
     await $('#redo').click();
     assert.equal(await $('.edge').count(), 1);
-    await page.reload();
+    await reloadBoard();
     assert.equal((await board()).shots[1].materialId, null);
     await drag(input, material);
     assert.deepEqual(await payloads(), shared);
@@ -208,7 +214,7 @@ const legacy = {
       'PASS migration, cancel, rewire, synchronized replacement, atomic failure, disconnect, independent copy',
     );
     await page.evaluate(() => localStorage.clear());
-    await page.reload();
+    await reloadBoard();
     await shot(0).locator('[data-do=ref2va]').click();
     const prompt = shot(0).locator('textarea');
     await prompt.pressSequentially('abc');
@@ -313,7 +319,7 @@ const legacy = {
     assert.equal(await $('.edge .wire').first().getAttribute('d'), before);
     await $('#redo').click();
     assert.equal(await $('.edge .wire').first().getAttribute('d'), after);
-    await page.reload();
+    await reloadBoard();
     assert.equal(await $('.edge').count(), 4);
     await shot(0).locator('[data-do=menu]').click();
     await $('#body .danger').click();
@@ -330,7 +336,13 @@ const legacy = {
     assert.equal(await $('.bindings button').count(), 0);
     assert.ok((await payloads()).every((p) => p.refs.length === 0));
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForFunction(() => document.querySelector('.gen').offsetTop > document.querySelector('.ref').offsetHeight);
+    // A desktop branch can already be below y=ref.height before the resize event.
+    await page.waitForFunction(() => {
+      const shot = document.querySelector('.gen');
+      const material = document.querySelector('.ref');
+      return shot.offsetLeft === 0 && shot.offsetTop > material.offsetTop + material.offsetHeight;
+    });
+    assert.ok(await shot(0).getByLabel('视频模型').isVisible());
     await capture('narrow');
     const mb = await ref(0).boundingBox();
     assert.ok((await shot(0).boundingBox()).y > mb.y + mb.height);

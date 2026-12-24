@@ -51,7 +51,7 @@ def validate_version(version, manifest):
     if route == "ref2va":
         expected = {n: [catalog.FILES[n]["size"], catalog.FILES[n]["sha256"]] for n in names}
     else:
-        files = [catalog.MODELS / n for n in names]
+        files = [catalog.model_path(n) for n in names]
         expected = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in files}
         sources = (Path(runner.__file__), NODES / "shot_memory.py", NODES / "conditioning.py",
                    COMFY / "comfyui_version.py")

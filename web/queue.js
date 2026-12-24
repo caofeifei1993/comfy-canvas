@@ -17,7 +17,7 @@ function row(job, index, length) {
   const picture = job.mode === 'txt2img';
   const kind = picture ? '生图 · ' + pictureDetails(job) : job.sourceAsset ? assetDetails(job) : job.sourceJob ? '超分 · ' + resolution(job.upscale, job.size)
     : (job.resumeFrom ? '续跑 · ' : '') + (job.mode === 'ref2va' ? 'Ref2VA · ' : job.mode === 't2va' ? '文生视频 · ' : '') +
-      methodName(job.method) + ' · ' + resolution(null, job.size) + (job.upscale ? ' → ' + resolution(job.upscale, job.size) : '');
+      (job.model || methodName(job.method)) + ' · ' + resolution(null, job.size) + (job.upscale ? ' → ' + resolution(job.upscale, job.size) : '');
   const controls = waiting
     ? control('first', '置顶', '置顶', !index) +
       control('up', '上移', icon('QueueUp'), !index) +
@@ -29,7 +29,7 @@ function row(job, index, length) {
     '<div class="row">' + (waiting ? '<b class="rank">' + (index + 1) + '</b>' : '<i class="led"></i>') +
     '<strong title="' + esc(job.name) + '">' + esc(job.name) + '</strong><span>' + esc(shot) + '</span></div>' +
     '<p>' + esc(job.prompt) + '</p><div class="queue-meta">' + esc(kind) +
-    (picture || job.sourceAsset ? '' : ' · ' + esc(job.duration) + ' 秒 · 种子 ' + esc(job.seed)) +
+    (picture || job.sourceAsset ? '' : ' · ' + esc(job.duration) + ' 秒' + (job.seed == null ? '' : ' · 种子 ' + esc(job.seed))) +
     '</div><div class="row queue-actions">' +
     (waiting ? '' : '<b>' + esc(label(job)) + '</b><time data-start="' + esc(job.started) + '"></time>') +
     '<span class="spacer"></span>' + controls + '</div></article>';
@@ -124,8 +124,8 @@ export function generationQueue(closeHistory, poll) {
       if (!item) return;
       const info = '「' + item.name + '」· ' + (item.index ? '镜头 ' + item.index : id.slice(0, 8)) +
         (item.mode === 'txt2img' ? ' · ' + pictureDetails(item) :
-          item.sourceAsset ? ' · ' + assetDetails(item) : ' · 种子 ' + item.seed) + '。已保存的记录与文件会保留。' +
-        (action === 'stop' && item.provider === 'api' ? '服务商可能仍在处理并计费。' : '');
+          item.sourceAsset ? ' · ' + assetDetails(item) : item.model ? ' · ' + item.model : ' · 种子 ' + item.seed) + '。已保存的记录与文件会保留。' +
+        (action === 'stop' && item.provider === 'api' && !item.sourceJob ? '服务商可能仍在处理并计费。' : '');
       const text = action === 'stop' ? '停止运行' : '取消排队';
       ask(text + '？', info, text, submit);
     } else submit();

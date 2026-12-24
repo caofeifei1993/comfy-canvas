@@ -20,6 +20,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 import media
 import image_generation
+import video_models
 import oc_storage
 from background import LaunchAgent
 from h3 import diagnostics
@@ -166,6 +167,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def project_request(self, path, engine):
         if self.command in ("GET", "HEAD"):
+            if path == "/api/video-models":
+                return self.reply(dict(video_models.inventory(), **engine.scheduler.video_profiles.settings()))
             if path == "/api/images/settings":
                 return self.reply(dict(image_generation.inventory(), api=engine.scheduler.image_credentials.public()))
             if match := re.fullmatch(f"/images/({JOB_PATTERN})[.]png", path):
@@ -217,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/assets/video", "/api/assets/audio"):
                 return self.reply(media.receive(self.rfile, n, path.rsplit("/", 1)[1], engine.assets))
             require(0 <= n <= (25*1024**2 if path == "/api/assets" else 65536), "文件过大，单图上限 25 MB")
+            if path == "/api/video-models":
+                return self.reply(engine.scheduler.video_profiles.configure(json.loads(self.rfile.read(n))))
             if path == "/api/images/settings":
                 return self.reply(engine.scheduler.image_credentials.configure(json.loads(self.rfile.read(n))))
             if path == "/api/images":

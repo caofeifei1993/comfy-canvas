@@ -366,10 +366,11 @@ function add(source = {}, at = null, focus = true, shared = null) {
     prompt: source.prompt || '',
     mode: source.mode || 'fl2va',
     guideMethod: source.guideMethod,
+    ...(source.videoApi ? { videoApi: source.videoApi, localSize: source.localSize, localDuration: source.localDuration } : {}),
     duration: source.duration || 5,
     size: source.size || defaultVideoSize,
     upscale: source.upscale || 'off',
-    method: source.method || 'turbo8',
+    method: source.method || (isRef(source) ? 'pika6' : 'turbo8'),
     effects: [...(source.effects || [])],
     seed: source.seed ?? null,
     job: null,
@@ -393,7 +394,7 @@ function branch(m, at) {
     ? { x: m.pos.x - 29, y: m.pos.y + el.offsetHeight + 58 }
     : { x: m.pos.x + 470, y: m.pos.y };
   const p = at ? { x: at.x - (compact() ? 207 : 0), y: at.y - (compact() ? 0 : 203) } : start;
-  const s = add({ mode, method, duration: sibling?.duration, size: sibling?.size }, null, false, m);
+  const s = add({ mode, method, duration: sibling?.duration, size: sibling?.size, videoApi: sibling?.videoApi }, null, false, m);
   placeBranch(s, p, at, siblings);
   message(shotName(s) + ' 已连接 ' + materialName(m));
 }
@@ -446,7 +447,7 @@ function nextShot(source, at) {
     : compact()
       ? { x: source.pos.result.x - 18, y: source.pos.result.y + output.offsetHeight + 64 }
       : { x: source.pos.result.x + output.offsetWidth + 110, y: source.pos.result.y };
-  const s = add({ frameOnly: true, mode: 'fl2va', method: 'pika6', size: jobs[source.job].size }, null, false);
+  const s = add({ frameOnly: true, mode: 'fl2va', method: 'pika6', size: jobs[source.job].size, videoApi: jobs[source.job].videoApi, duration: jobs[source.job].videoApi ? jobs[source.job].duration : 5 }, null, false);
   connectFrame(source, s);
   placeBranch(s, p, at, []);
 }
@@ -824,35 +825,118 @@ function refs(s) {
       : '') +
     '</div>';
 }
+function modelRow(s, gen) {
+  const models = status.videoModels;
+  const row = gen.querySelector('.video-model');
+  row.hidden = !models;
+  if (!models) return;
+  const selected = s.videoApi?.id || (isRef(s) ? 'ref2va' : s.method);
+  const option = (id, name, disabled = false) =>
+    `<option value="${esc(id)}" ${id === selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(name)}</option>`;
+  const apiModels = models.api.map((m) => option(m.id, m.model + ' · ' + m.host));
+  if (s.videoApi && !models.api.some((m) => m.id === selected))
+    apiModels.unshift(option(selected, s.videoApi.model + ' · 需载入 API', true));
+  row.innerHTML = `<label>视频模型<select name="videoModel" aria-label="视频模型">
+    <optgroup label="${status.remote ? 'Colab · H3' : '本地 · ComfyUI'}">${models.local.map((m) =>
+      option(m.id, m.label + (m.ready || status.remote ? '' : ' · 缺文件'), !status.remote && !m.ready)).join('')}</optgroup>
+    <optgroup label="视频 API">${apiModels.join('')}${option('configure', '＋ 配置视频 API…')}</optgroup>
+    </select></label><button data-do="video-models" title="检测本地模型或配置视频 API">管理</button>`;
+}
+
+function switchVideoModel(s, id) {
+  const apiModel = status.videoModels.api.find((m) => m.id === id);
+  if (apiModel) {
+    if (!s.videoApi) {
+      s.localSize = s.size || defaultVideoSize;
+      s.localDuration = s.duration;
+    }
+    s.videoApi = apiModel;
+    const orientation = (size) => {
+      const [w, h] = size.split('x').map(Number);
+      return Math.sign(w - h);
+    };
+    const { sizes, durations } = apiModel;
+    if (!sizes.includes(s.size))
+      s.size = sizes.find((size) => orientation(size) === orientation(s.size || defaultVideoSize)) || sizes[0];
+    if (!durations.includes(s.duration))
+      s.duration = durations.reduce((a, b) => Math.abs(b - s.duration) < Math.abs(a - s.duration) ? b : a);
+    message(apiModel.model + ' · ' + resolution(null, s.size) + ' · ' + s.duration + ' 秒');
+  } else {
+    if (!status.videoModels.local.some((m) => m.id === id)) return;
+    if (s.videoApi) {
+      s.size = s.localSize || defaultVideoSize;
+      s.duration = s.localDuration || 5;
+      delete s.videoApi;
+      delete s.localSize;
+      delete s.localDuration;
+    }
+    if (id === 'ref2va') setMode(s, 'ref2va');
+    else {
+      if (isRef(s)) setMode(s, 'fl2va');
+      s.method = id;
+    }
+  }
+  if (s.frameLink) frames.watch(s);
+  if (materialOf(s)) refreshMedia(materialOf(s));
+  else {
+    refreshShot(s);
+    connect();
+  }
+  save();
+  if (compact()) fit([s]);
+}
+
+async function manageVideoModels(s) {
+  try {
+    const { manageModels } = await import('./video-models.js');
+    await manageModels(s.videoApi, (data, choice) => {
+      status.videoModels = { local: data.routes, api: data.choices };
+      board.shots.forEach(refreshShot);
+      if (choice && board.shots.includes(s)) switchVideoModel(s, choice.id);
+    });
+  } catch (e) {
+    message(e.message);
+  }
+}
+
+function videoApiIssue(s) {
+  if (!s.videoApi || isText(s)) return '';
+  const m = combinedMedia(s, materialOf(s));
+  if (s.videoApi.provider === 'videos' && (isRef(s) || m?.refs.length > 1))
+    return '此接口支持文生视频或单张首帧，请切换生成模式或减少参考图';
+  if (isRef(s) && s.videoApi.provider === 'ark' && m?.clip)
+    return '暂不向方舟发送本地视频，请移除视频参考或更换模型';
+  if (!isRef(s) && m?.refs.length > 2) return '首尾帧模式最多两张图片，多图参考请切换全能参考';
+  return '';
+}
+
+function uploadNotice(shots) {
+  const targets = new Set(shots.filter((s) => s.videoApi).map((s) => s.videoApi.model + ' @ ' + s.videoApi.host));
+  if (!targets.size) return '';
+  return '将向 ' + [...targets].join('、') + ' 发送对应镜头的提示词和所用参考素材，服务商可能计费。停止本地等待不会撤销已提交的任务。';
+}
+
 function settingsRow(s) {
   const gen = panels.get(s.id).gen;
+  modelRow(s, gen);
+  const durations = s.videoApi?.durations || Array.from({ length: 11 }, (_, i) => i + 5);
   gen.querySelector('.gen-foot').innerHTML =
     '<label class="combo">' +
     icon('Clock3') +
-    s.duration +
+    esc(s.duration) +
     ' 秒' +
     icon('ChevronDown') +
     '<select aria-label="视频时长">' +
-    Array.from(
-      { length: 11 },
-      (_, i) =>
-        '<option value="' +
-        (i + 5) +
-        '" ' +
-        (s.duration === i + 5 ? 'selected' : '') +
-        '>' +
-        (i + 5) +
-        ' 秒</option>',
-    ).join('') +
+    durations.map((n) => `<option value="${esc(n)}" ${s.duration === n ? 'selected' : ''}>${esc(n)} 秒</option>`).join('') +
     '</select></label>' +
-    videoSizeField(s, status.videoSizes) +
+    videoSizeField(s, s.videoApi?.sizes || status.videoSizes) +
     '<div class="spacer"></div>' +
     '<button data-do="settings" class="settings ' +
-    ((s.upscale && s.upscale !== 'off') || s.effects.length || s.method !== 'turbo8' || s.seed != null
+    ((s.upscale && s.upscale !== 'off') || (!s.videoApi && (s.effects.length || s.method !== 'turbo8' || s.seed != null))
       ? 'tuned'
       : '') +
     '" title="' +
-    esc(methodName(s.method)) + (s.upscale && s.upscale !== 'off' ? ' · 超分后 ' + resolution(s.upscale, s.size) : '') +
+    esc(s.videoApi?.model || methodName(s.method)) + (s.upscale && s.upscale !== 'off' ? ' · 超分后 ' + resolution(s.upscale, s.size) : '') +
     '">' +
     icon('SlidersHorizontal') +
     '参数</button>';
@@ -905,7 +989,7 @@ function mount(s, redraw = true) {
       icon('WandSparkles') +
       '示例提示词</button></div>' +
       '<textarea aria-label="提示词" rows="4" maxlength="6000" placeholder="描述你想要的画面、动作和镜头运动…"></textarea><div class="chars"></div></div>' +
-      '<div class="bindings" hidden></div><div class="binding-warning" hidden></div><div class="gen-foot"></div><button class="primary" data-do="generate"></button>',
+      '<div class="bindings" hidden></div><div class="binding-warning" hidden></div><div class="video-model" hidden></div><div class="gen-foot"></div><button class="primary" data-do="generate"></button>',
   );
   const field = g.querySelector('textarea');
   field.value = s.prompt;
@@ -928,7 +1012,8 @@ function generationButton(s) {
   const button = group.gen.querySelector('[data-do=generate]');
   const j = jobs[s.job];
   const processing = active(j) || sending.has(s.id);
-  const waiting = isRef(s) && status.refReady === false;
+  const unconfigured = s.videoApi && !status.videoModels?.api.some((m) => m.id === s.videoApi.id);
+  const waiting = !s.videoApi && isRef(s) && status.refReady === false;
   const hint =
     status.refProgress == null
       ? '请点顶部状态下载模型'
@@ -937,10 +1022,12 @@ function generationButton(s) {
         : '权重下载 ' + status.refProgress + '%';
   const frameStatus = frames.blocked(s);
   const missingSource = !isText(s) && !s.materialId && !s.frameLink;
-  button.disabled = processing || waiting || busy(s) || missingSource || !!frameStatus;
+  button.disabled = processing || !!unconfigured || waiting || busy(s) || missingSource || !!frameStatus;
   const html = processing
     ? icon('LoaderCircle') + (active(j) ? label(j) : '提交中')
-    : frameStatus
+    : unconfigured
+      ? '请在「管理」中载入视频 API'
+      : frameStatus
       ? frameStatus
       : missingSource
         ? '请先连接素材'
@@ -988,7 +1075,7 @@ function renderJob(s, redraw = true) {
           : progress(j)) +
         '<div class="row"><span class="detail">' +
         (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') +
-        esc(methodName(j.method)) +
+        esc(j.model || methodName(j.method)) +
         '</span><div class="spacer"></div>' +
         jobControls(j, true) +
         '</div>';
@@ -1151,6 +1238,8 @@ function batchInput(s) {
   if (!isText(s) && !s.frameLink && !material?.refs.length && !(isRef(s) && (material?.clip || material?.audio)))
     throw Error('请先连接参考素材');
   if (checkBindings(s)) throw Error('请补齐提示词引用的素材');
+  const issueApi = videoApiIssue(s);
+  if (issueApi) throw Error(issueApi);
   return jobInput(s, material);
 }
 
@@ -1167,7 +1256,7 @@ function enqueueSelection(shots) {
   } catch (err) {
     return message(err.message);
   }
-  const info = '将按画布顺序逐个生成，使用提交时的素材和参数。' +
+  const info = uploadNotice(shots) + '将按画布顺序逐个生成，使用提交时的素材和参数。' +
     (shots.some((s) => !isText(s) && s.frameLink) ? '取帧镜头使用当前选帧，不等待前一幕重新生成。' : '') +
     (status.queue?.paused ? '队列已暂停，需点击「继续队列」才会开始。' : '已有生成记录会保留。');
   ask('将 ' + shots.length + ' 个镜头加入队列？', info, '确认加入', async () => {
@@ -1201,7 +1290,7 @@ function enqueueSelection(shots) {
 async function generate(s) {
   if (!s || active(jobs[s.job]) || sending.has(s.id)) return;
   if (busy(s)) return message('参考素材正在上传，请稍候');
-  if (isRef(s) && status.refReady === false) return message('Ref2VA 权重尚未就绪，可先准备参考素材');
+  if (!s.videoApi && isRef(s) && status.refReady === false) return message('Ref2VA 权重尚未就绪，可先准备参考素材');
   const m = materialOf(s);
   const frameStatus = frames.blocked(s);
   if (frameStatus) return message(frameStatus);
@@ -1220,6 +1309,9 @@ async function generate(s) {
     panels.get(s.id).gen.querySelector('textarea').focus();
     return message('请先补齐提示词引用的素材，或修改提示词');
   }
+  const issueApi = videoApiIssue(s);
+  if (issueApi) return message(issueApi);
+  if (s.videoApi && !window.confirm(uploadNotice([s]) + '\n确认加入生成队列？')) return;
   sending.add(s.id);
   renderJob(s);
   repaintUpscalers();
@@ -1590,6 +1682,8 @@ nodes.addEventListener('click', (e) => {
       if (isText(s)) panels.get(s.id).gen.querySelector('textarea').focus({ preventScroll: true });
       break;
     }
+    case 'video-models':
+      return manageVideoModels(s);
     case 'settings':
       openSettings(s, () => {
         settingsRow(s);
@@ -1623,11 +1717,16 @@ nodes.addEventListener('change', (e) => {
   }
   if (!e.target.matches('select')) return;
   const s = shotFrom(e.target);
+  if (e.target.name === 'videoModel') {
+    if (e.target.value !== 'configure') return switchVideoModel(s, e.target.value);
+    settingsRow(s);
+    return manageVideoModels(s);
+  }
   if (e.target.name === 'videoSize') {
     s.size = e.target.value;
     const [width, height] = s.size.split('x').map(Number);
     const notice = [];
-    if (Math.min(width, height) >= 720) notice.push('高分辨率需要更多内存和时间，建议先选 5 秒');
+    if (!s.videoApi && Math.min(width, height) >= 720) notice.push('高分辨率需要更多内存和时间，建议先选 5 秒');
     if (s.upscale && s.upscale !== 'off') notice.push('自动超分后 ' + resolution(s.upscale, s.size));
     if (notice.length) message(notice.join('。'));
   } else s.duration = Number(e.target.value);
@@ -1812,7 +1911,7 @@ document.addEventListener('click', async (e) => {
         const manual = j?.sourceJob || j?.sourceAsset;
         ask(
           manual ? '停止本次超分？' : '停止这次生成？',
-          j?.provider === 'api' ? '本机会停止等待结果，服务商可能仍在处理并计费。' :
+          !manual && j?.provider === 'api' && j.state === 'running' ? '本机会停止等待结果，服务商可能仍在处理并计费。' :
             manual ? '原文件和生成记录都会保留。' : '已完成的阶段和日志将保留，本次任务不会重新提交。',
           manual ? '停止超分' : '停止生成',
           async () => {
@@ -1842,7 +1941,8 @@ async function poll() {
     const version = recordVersion;
     const next = await api('/api/status');
     if (version !== recordVersion) return;
-    const sizesChanged = JSON.stringify(status.videoSizes) !== JSON.stringify(next.videoSizes);
+    const sizesChanged = JSON.stringify(status.videoSizes) !== JSON.stringify(next.videoSizes) ||
+      JSON.stringify(status.videoModels) !== JSON.stringify(next.videoModels);
     status = next;
     if (sizesChanged) board.shots.forEach(settingsRow);
     const updated = Object.fromEntries(status.jobs.map((j) => [j.id, j]));

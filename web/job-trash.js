@@ -6,7 +6,8 @@ function describe(j) {
   });
   if (j.mode === 'txt2img') return esc(date) + ' · ' + esc(pictureDetails(j));
   if (j.sourceAsset) return esc(date) + ' · ' + esc(assetDetails(j));
-  return esc(date) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed);
+  return esc(date) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) + ' · ' + esc(j.duration) + ' 秒' +
+    (j.model ? ' · ' + esc(j.model) : ' · 种子 ' + esc(j.seed));
 }
 
 function trashRow(j) {

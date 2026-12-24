@@ -2596,3 +2596,38 @@ dialog:has(#project-list) {
   background: #ff91861a;
   color: #ffafa6;
 }
+
+.video-model:not([hidden]), .video-model label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.video-model {
+  margin: 12px 0 -6px;
+  color: #c8cbd4;
+  font-size: 13px;
+}
+.video-model label { flex: 1; white-space: nowrap; }
+.video-model select, #video-api textarea {
+  padding: 6px 9px;
+  color: #e3e6ee;
+  background: #191a1f;
+  border: 1px solid #373941;
+  border-radius: 8px;
+  min-width: 0;
+}
+.video-model select { flex: 1; height: 33px; text-overflow: ellipsis; cursor: pointer; }
+.video-model button { color: var(--lime); padding: 6px 2px; }
+dialog:has(#video-api) { width: min(490px, 94vw); }
+#video-api { font-size: 13px; overflow-wrap: anywhere; }
+#video-api textarea { width: 100%; resize: vertical; }
+#video-api .field { gap: 5px; margin: 10px 0; }
+#video-api .detail { margin: 7px 0; }
+#video-api .row { margin-top: 14px; gap: 12px; }
+#video-api .primary { width: auto; margin: 0; padding: 0 15px; }
+#video-api button:not(.primary) { padding: 5px 0; color: var(--blue); }
+.video-local { background: #17181d; border-radius: 9px; padding: 10px 12px; }
+.video-local summary { color: var(--lime); cursor: pointer; }
+.video-local p { margin-top: 6px; }
+.video-local button { margin-right: 15px; }
