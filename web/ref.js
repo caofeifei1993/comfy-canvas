@@ -1,4 +1,4 @@
-import { projectUrl, icon, esc, api, choose } from './ui.js';
+import { projectUrl, icon, esc, api, choose, defaultVideoSize } from './ui.js';
 
 export const isRef = (s) => s.mode === 'ref2va';
 export const isText = (s) => s?.mode === 't2va';
@@ -77,6 +77,7 @@ export function jobInput(s, material) {
     shotId: s.id,
     prompt,
     duration,
+    size: s.size || defaultVideoSize,
     method,
     seed,
     effects,
@@ -240,7 +241,7 @@ export async function uploadMedia(s, files, mode, frame, hasFrame = false) {
         next.refs.push(info.id);
         if (ref) next.frame = next.refs.length - 1;
       }
-      if (!ref && info.cropped) notices.push('已按 864 × 480 居中预览，原图保持不变');
+      if (!ref && info.cropped) notices.push('生成时将按各镜头的分辨率居中裁切，素材保持不变');
     }
     next.viewMedia = type;
     if (info.trimmed) notices.push('只保留了素材的前 15 秒');

@@ -81,6 +81,17 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(self.scheduler.busy())
         self.assertFalse(self.projects.queue_view()["waiting"])
 
+    def test_video_sizes_and_upscale(self):
+        one, two = self.a.add_many([dict(self.item(1), size="720x1280"), self.item(2)])
+        self.assertEqual([j["size"] for j in self.projects.queue_view()["waiting"]], ["720x1280", "864x480"])
+        _, job = self.scheduler.take()
+        self.a.change(job, state="done")
+        (self.a.jobs / one["id"] / "video.mp4").write_bytes(b"test fixture")
+        with patch("engine.upscale.validate"):
+            enhanced = self.a.enhance_existing(one["id"], {"upscale": "general2"})
+        self.assertEqual(enhanced["size"], "720x1280")
+        self.assertEqual(two["size"], "864x480")
+
     def test_batch_validation_and_rollback(self):
         one = self.item(1)
         for items in ([], {}, [one, one], [one, dict(self.item(2), prompt="")]):

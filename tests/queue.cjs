@@ -27,6 +27,14 @@ const board = {
   try {
     await page.addInitScript((board) => localStorage.setItem('frame-h3-canvas-v2', JSON.stringify(board)), board);
     await page.goto(base, { waitUntil: 'networkidle' });
+    const size = $('.gen').last().getByLabel('视频分辨率');
+    assert.equal(await size.locator('option').count(), 13);
+    await size.selectOption('720x1280');
+    await page.waitForFunction(() => document.querySelector('#saved').textContent.includes('已保存'));
+    await page.reload({ waitUntil: 'networkidle' });
+    assert.equal(await size.inputValue(), '720x1280');
+    assert.ok(await $('.gen-foot').last().evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await snapshot('video-size');
     await $('#queue').click();
     await $('.executing').getByText('视频采样').waitFor();
     await $('#queue-toggle').click();
@@ -49,6 +57,8 @@ const board = {
     const pending = $('.queue-item:not(.executing)');
     await pending.nth(1).waitFor();
     assert.deepEqual((await queue()).waiting.map((j) => j.seed), [1, 2]);
+    assert.deepEqual((await queue()).waiting.map((j) => j.size), ['864x480', '720x1280']);
+    assert.match(await pending.last().innerText(), /720 × 1280/);
     await pending.last().locator('[data-queue-action=first]').click();
     await pending.first().getByText(/第 2 幕/).waitFor();
     assert.deepEqual((await queue()).waiting.map((j) => j.seed), [2, 1]);

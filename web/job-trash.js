@@ -1,17 +1,18 @@
-import { $, api, assetDetails, dialog, esc, icon, label, message } from './ui.js';
+import { $, api, assetDetails, dialog, esc, icon, label, message, pictureDetails, resolution } from './ui.js';
 
 function describe(j) {
   const date = new Date(j.created * 1000).toLocaleString('zh-CN', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   });
+  if (j.mode === 'txt2img') return esc(date) + ' · ' + esc(pictureDetails(j));
   if (j.sourceAsset) return esc(date) + ' · ' + esc(assetDetails(j));
-  return esc(date) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed);
+  return esc(date) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed);
 }
 
 function trashRow(j) {
   const id = esc(j.id);
   return '<article class="record recycled"><div class="row"><strong>' +
-    esc(j.sourceAsset ? '素材超分' : j.sourceJob ? '独立超分' : j.state === 'done' ? '生成视频' : label(j)) +
+    esc(j.mode === 'txt2img' ? '生成图片' : j.sourceAsset ? '素材超分' : j.sourceJob ? '独立超分' : j.state === 'done' ? '生成视频' : label(j)) +
     '</strong><span class="spacer"></span><time>' + describe(j) + '</time></div><p>' +
     esc(j.prompt) + '</p><div class="row"><button class="action" data-restore="' + id + '">恢复</button>' +
     '<span class="spacer"></span><button class="action" data-purge="' + id + '">永久删除</button></div></article>';
@@ -34,7 +35,7 @@ export function jobTrash(workspace, board, busy, changed) {
     history.querySelectorAll('video').forEach((video) => video.pause());
     history.hidden = true;
     list.hidden = false;
-    $('#history-title').textContent = '视频回收站';
+    $('#history-title').textContent = '生成回收站';
     toggle.innerHTML = icon('History') + '返回记录';
     list.textContent = '正在读取…';
     try {
@@ -80,10 +81,10 @@ export function jobTrash(workspace, board, busy, changed) {
   function confirm(j, action = 'trash') {
     if (!j || !workspace || writing) return;
     const purge = action === 'purge';
-    const title = purge ? '永久删除这条记录？' : j.sourceAsset ? '删除素材超分记录？' :
+    const title = purge ? '永久删除这条记录？' : j.mode === 'txt2img' ? '删除图片生成记录？' : j.sourceAsset ? '删除素材超分记录？' :
       j.state === 'done' ? '删除这个视频？' : '删除这条记录？';
     const count = [...board.shots, ...board.upscalers].filter((s) => s.job === j.id).length;
-    const files = j.sourceAsset ? '本次超分记录及素材副本' :
+    const files = j.mode === 'txt2img' ? '本次图片生成记录和结果' : j.sourceAsset ? '本次超分记录及素材副本' :
       j.sourceJob ? '本次超分结果及其原片副本' : j.upscaleReady ? '原片和自动超分版本' :
       j.state === 'done' ? '原片' : '任务记录';
     const info = purge ? files + '、日志和任务目录内的缓存将永久删除，无法恢复。' :

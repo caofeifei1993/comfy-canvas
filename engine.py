@@ -18,8 +18,10 @@ import threading
 import time
 import uuid
 
-from h3 import catalog, diagnostics
+from h3 import catalog, diagnostics, video as video_sizes
 from h3.downloads import Transfers
+import image_api
+import image_generation
 import media
 import ref2va
 import resume as recovery
@@ -84,6 +86,8 @@ def make_job(params, assets):
     require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写 1 到 6000 字提示词")
     mode = params.get("mode", "fl2va")
     require(mode in ("t2va", "fl2va", "ref2va"), "生成模式无效")
+    size = params.get("size", video_sizes.DEFAULT)
+    video_sizes.dimensions(size)
     ref_mode = mode == "ref2va"
     refs = params.get("refs", [])
     clip, audio = params.get("clip"), params.get("audio")
@@ -122,7 +126,7 @@ def make_job(params, assets):
             and len(set(effects)) == len(effects)
             and not {"paint", "cel"}.issubset(effects), "效果组合无效")
     job = dict(id=uuid.uuid4().hex, created=time.time(), state="queued", prompt=prompt.strip(),
-                mode=mode, clip=clip, audio=audio, soundtrack=soundtrack,
+                mode=mode, size=size, clip=clip, audio=audio, soundtrack=soundtrack,
                 method=method, refs=refs, duration=duration, effects=effects, seed=seed)
     if "shotId" in params:
         shot_id = params["shotId"]
@@ -139,10 +143,31 @@ def make_job(params, assets):
     return job
 
 
+def fit_guide(pic, work, output):
+    # Fit before adding H3 alignment margins. Mirroring the edges preserves
+    # the entire intended framing once the decoder trims the extra pixels.
+    frame = ImageOps.fit(pic, output, Image.Resampling.LANCZOS)
+    if work == output:
+        return frame
+    vertical = work[0] != output[0]
+    if vertical:
+        frame = frame.transpose(Image.Transpose.TRANSPOSE)
+    w, h = frame.size
+    pad = (max(work[0] - output[0], work[1] - output[1])) // 2
+    padded = ImageOps.expand(frame, (0, pad))
+    padded.paste(ImageOps.flip(frame.crop((0, 0, w, pad))), (0, 0))
+    padded.paste(ImageOps.flip(frame.crop((0, h-pad, w, h))), (0, h+pad))
+    return padded.transpose(Image.Transpose.TRANSPOSE) if vertical else padded
+
+
 def prepare(folder, job, assets):
+    size = job.get("size", video_sizes.DEFAULT)
+    work, output = video_sizes.dimensions(size)
     if job.get("mode") == "ref2va":
         plan = {key: job[key] for key in ("id","mode","method","refs","clip","audio","soundtrack",
                                           "prompt","seed","effects","duration")}
+        if size != video_sizes.DEFAULT:
+            plan["size"] = size
         for _, _, key, ext in ref2va.sources(plan):
             filename = key+"."+ext
             shutil.copyfile(assets / filename, folder / filename)
@@ -156,18 +181,18 @@ def prepare(folder, job, assets):
         src = assets / f"{key}.png"
         require(hashlib.sha256(src.read_bytes()).hexdigest()==key, "参考图已变化")
         with Image.open(src) as pic:
-            if pic.size == (864,480):
+            if pic.size == work == output:
                 shutil.copyfile(src,folder/name)
             else:
-                ImageOps.fit(pic, (864,480), Image.Resampling.LANCZOS).save(folder/name)
+                fit_guide(pic, work, output).save(folder/name)
         guides.append(dict(frame=frame, show=frame, png=name,
                            sha256=hashlib.sha256((folder/name).read_bytes()).hexdigest()))
-    shot = dict(id="S01", version="v01", frames=n, crop=[0, 0, 864, 480], guides=guides,
+    shot = dict(id="S01", version="v01", frames=n, crop=[0, 0, *work], guides=guides,
                 prompt=job["prompt"], seed=job["seed"])
     if job.get("mode") == "t2va":
         shot["mode"] = "t2va"
     plan = dict(project_id="Canvas_" + job["id"], method=job["method"], loras=job["effects"],
-                fps=24, target_frames=n, work_size=[864, 480], preview_size=[864, 480],
+                fps=24, target_frames=n, work_size=list(work), preview_size=list(output),
                 audio="", shots=[shot])
     path = folder / "镜头表.json"
     write_json(path, plan)
@@ -243,6 +268,7 @@ class Scheduler:
         self.ready = threading.Condition(self.lock)
         self.paused = False
         self.transfers = Transfers()
+        self.image_credentials = image_api.Credentials()
         self.closing = False
         if start:
             threading.Thread(target=self.worker, daemon=True, name="H3").start()
@@ -295,6 +321,7 @@ class Engine:
         self.lock = self.scheduler.lock
         self.transfers = self.scheduler.transfers
         self.records = {}
+        self.image_requests = {}
         self.resuming = set()
         for path in self.jobs.glob("*/job.json"):
             job = read_json(path)
@@ -303,7 +330,12 @@ class Engine:
             self.records[job["id"]] = job
             if job["state"] in ACTIVE:
                 original = "original.png" if job.get("assetKind") == "image" else "video.mp4"
-                if job.get("stage") == "upscale" and (path.parent / original).is_file():
+                if job.get("mode") == "txt2img":
+                    if (path.parent / "image.png").is_file():
+                        self.change(job, state="done", ended=time.time())
+                    else:
+                        self.change(job, state="failed", error="生图中断，未自动重投。使用 API 时请先核对服务商记录。")
+                elif job.get("stage") == "upscale" and (path.parent / original).is_file():
                     self.change(job, state="done", upscaleError="上次超分中断，已保留原片")
                 else:
                     self.change(job, state="failed", error="上次服务中断，未自动重投。可点「继续生成」检查缓存。")
@@ -373,6 +405,7 @@ class Engine:
         with self.lock:
             src = self.records.get(key)
             require(src and src["state"] == "failed", "只能继续失败的生成任务")
+            require(src.get("mode") != "txt2img", "图片任务请从生成记录重新提交")
             require(not any(j.get("resumeFrom") == key and j["state"] != "cancelled"
                             for j in self.records.values()), "已有续跑记录，请查看最新一次续跑任务")
             job = src.copy()
@@ -395,7 +428,7 @@ class Engine:
             if plan.next_stage != "mux":
                 preflight(self.data, plan.job, queued=queued)
             job = {k: v for k, v in plan.job.items() if k in (
-                *recovery.REF_FIELDS, "shotId", "clipHasAudio", "clipDuration", "upscale")}
+                *recovery.REF_FIELDS, "size", "shotId", "clipHasAudio", "clipDuration", "upscale")}
             job.update(id=uuid.uuid4().hex, state="queued", created=time.time(),
                        resumeFrom=key, resumeStages=plan.completed)
             if plan.completed:
@@ -415,6 +448,46 @@ class Engine:
             with self.lock:
                 self.resuming.discard(key)
 
+    def add_image(self, params):
+        job, config = image_generation.plan(params, self.scheduler.image_credentials)
+        with self.lock:
+            require(not self.scheduler.closing, "服务正在关闭")
+            require(self.transfers.status["state"] != "running", "请等待模型下载完成")
+            require(diagnostics.free_gib(self.data) > (0.25 if config else 4), "图片任务可用磁盘空间不足")
+            job.update(id=uuid.uuid4().hex, state="queued", created=time.time())
+            folder = self.jobs / job["id"]
+            folder.mkdir()
+            try:
+                self.change(job)
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            if config:
+                self.image_requests[job["id"]] = config
+            self.records[job["id"]] = job
+            self.scheduler.enqueue(self, job)
+            return job.copy()
+
+    def image_path(self, key):
+        job = self.records.get(key, {})
+        require(job.get("mode") == "txt2img" and job.get("state") == "done", "请先完成图片生成")
+        return self.jobs / key / "image.png"
+
+    def generate_image(self, job):
+        folder = self.jobs / job["id"]
+        with self.lock:
+            config = self.image_requests.pop(job["id"], None)
+            require(job["provider"] == "local" or config, "图片 API 配置已失效，请重新提交")
+            if job["state"] == "stopping":
+                raise Cancelled
+            self.change(job, stage="image")
+        try:
+            self.invoke(job, folder, [sys.executable, "-B", str(ROOT / "image_generation.py")],
+                        private_input=json.dumps(config).encode() if config else None)
+            require((folder / "image.png").is_file(), "没有生成图片，请查看任务日志")
+        finally:
+            (folder / "image.partial.png").unlink(missing_ok=True)
+
     def enhance_existing(self, key, params):
         require(isinstance(params, dict), "参数无效")
         preset = params.get("upscale")
@@ -430,7 +503,7 @@ class Engine:
             require((folder/"video.mp4").is_file(), "找不到原片")
             job = {k: v for k, v in src.items() if k in (
                 "mode", "refs", "audio", "clip", "clipHasAudio", "clipDuration", "soundtrack",
-                "duration", "method", "effects", "prompt", "seed")}
+                "duration", "size", "method", "effects", "prompt", "seed")}
             require(not src.get("sourceAsset"), "请从原素材发起超分")
             return self._enqueue_upscale(folder/"video.mp4", dict(job, sourceJob=key, upscale=preset))
 
@@ -484,6 +557,7 @@ class Engine:
             job = self.records.get(key)
             require(job and job["state"] in ACTIVE, "任务已结束")
             if job["state"] == "queued":
+                self.image_requests.pop(key, None)
                 self.change(job, state="cancelled", ended=time.time())
             else:
                 self.change(job, state="stopping")
@@ -527,17 +601,23 @@ class Engine:
         if downloading and transfer.get("group") in ("ref2va", "all") and transfer.get("total"):
             progress = round(transfer["received"] * 100 / transfer["total"], 1)
         return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
-                    refProgress=progress, downloading=downloading, queue=queue_info,
+                    videoSizes=list(video_sizes.PRESETS), refProgress=progress, downloading=downloading, queue=queue_info,
                     busyElsewhere=busy and not any(j["state"] in ACTIVE for j in jobs),
                     free=round(shutil.disk_usage(self.data).free / 2**30, 1))
 
-    def invoke(self, job, folder, args):
+    def invoke(self, job, folder, args, *, private_input=None):
         if job["state"] == "stopping":
             raise Cancelled
         log = folder / "canvas.log"
         with log.open("ab") as out:
-            proc = sp.Popen(args, cwd=folder, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT,
+            proc = sp.Popen(args, cwd=folder, stdin=sp.PIPE if private_input else sp.DEVNULL, stdout=out, stderr=sp.STDOUT,
                             start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+            if private_input:
+                try:
+                    with proc.stdin:
+                        proc.stdin.write(private_input)
+                except BrokenPipeError:
+                    pass
             while proc.poll() is None:
                 if job["state"] == "stopping":
                     # Only signal the group we created for this specific command.
@@ -603,7 +683,9 @@ class Engine:
         try:
             if job["state"] == "stopping":
                 raise Cancelled
-            if not (job.get("sourceJob") or job.get("sourceAsset")):
+            if job.get("mode") == "txt2img":
+                self.generate_image(job)
+            elif not (job.get("sourceJob") or job.get("sourceAsset")):
                 self.render(job)
             if job.get("upscale"):
                 self.postprocess(job)
@@ -613,3 +695,5 @@ class Engine:
             self.change(job, state="failed", error=str(exc)[-600:], ended=time.time())
         else:
             self.change(job, state="done", ended=time.time())
+        finally:
+            self.image_requests.pop(job["id"], None)

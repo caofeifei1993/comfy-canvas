@@ -17,6 +17,7 @@
   }
 }
 .has-cut .zoom,
+.has-cut #image-new,
 .has-cut #new {
   bottom: calc(var(--cut-height) + 14px);
 }

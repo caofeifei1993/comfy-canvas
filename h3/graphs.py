@@ -10,7 +10,7 @@ import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import options
+from . import options, video
 from .validation import check, digest, require
 
 HERE = Path(__file__).resolve().parent
@@ -99,7 +99,9 @@ def compile_one(data, p, shot, override=None, lora_override=None):
             isinstance(part, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", part),
             f"工程代号、镜号和版本须为 1–48 位英文、数字、下划线或连字符：{part}",
         )
-    require(data["fps"] == 24 and data["work_size"] == [864, 480], "此基准只打包 864×480 / 24 fps")
+    width, height = data["preview_size"]
+    work, output = video.dimensions(f"{width}x{height}")
+    require(data["fps"] == 24 and data["work_size"] == list(work), "H3 工作尺寸或帧率与输出预设不符")
     seed = shot["seed"]
     require(type(seed) is int and 0 <= seed < 2**64, "种子须为无符号 64 位整数")
     require(isinstance(shot["prompt"], str) and shot["prompt"].strip(), name + " 缺少动作提示词")
@@ -108,6 +110,7 @@ def compile_one(data, p, shot, override=None, lora_override=None):
     raw = 5 + 17 * ((shot["frames"] + 11) // 17)
     require(124 <= raw <= 362, "此打包器限定 124–362 请求帧，超出时先单测")
     g = copy.deepcopy(BASE)
+    video.configure(g, work, output)
     enc, sm, au, de = (g[k] for k in STAGES)
     method = method_for(data, shot, override)
     configure(sm, method)
@@ -191,6 +194,7 @@ def compile_one(data, p, shot, override=None, lora_override=None):
         transfer=transfers,
         graphs={k: fingerprint(g[k]) for k in STAGES},
     )
+    video.stamp(manifest, output)
     if text_only:
         manifest["mode"] = "t2va"
     if extras:
@@ -218,7 +222,7 @@ def pack(p, tag, dst, override=None, lora_override=None):
     if m.get("continuity"):
         print("固定描述与设定图摘要", [x["id"] for x in m["continuity"]])
     if m["method"] == "turbo4":
-        print("试用 · 768p 权重用于 864×480")
+        print("试用 · 768p 权重用于", "×".join(map(str, data["work_size"])))
     with TemporaryDirectory(dir=dst.parent) as t:
         folder = Path(t) / "package"
         (folder / "input").mkdir(parents=True)

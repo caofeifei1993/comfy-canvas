@@ -11,7 +11,7 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 
-from h3 import catalog, runner
+from h3 import catalog, runner, video
 from h3.paths import SHARED
 
 MODEL = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
@@ -70,6 +70,7 @@ def build(plan, h):
     keep = plan["duration"]*24
     length = 5+17*((keep+11)//17)
     graphs = copy.deepcopy(h.BASE)
+    work, output = video.dimensions(plan.get("size", video.DEFAULT))
     enc, sm, au, dec = [graphs[stage] for stage in h.STAGES]
     extras = h.options.resolve(plan["effects"])
     h.configure(sm, "pika6")
@@ -82,8 +83,9 @@ def build(plan, h):
     # Only conditioning is staged. Sampling creates the same empty AV latent afresh.
     del enc["2"]
     inputs = dict(clip=["1", 0], vae=["3", 0], prompt=h.options.prompt_for(reference_prompt(plan), extras, []),
-                  width=864, height=480, length=length, ref_image_size="match")
+                  length=length, ref_image_size="match")
     enc["4"] = dict(class_type="MiniMaxH3ReferenceToVideo", inputs=inputs)
+    video.configure(graphs, work, output)
     enc["20"]["inputs"]["conditioning"] = ["4", 0]
     if plan["soundtrack"] or plan["audio"]:
         enc["5"] = copy.deepcopy(au["2"])
@@ -129,6 +131,7 @@ def build(plan, h):
     receipt = dict(method="pika6", mode="ref2va", steps=6, project=project, keep=keep, requested=length,
                    seed=plan["seed"], references=refs, transfer=transfers, loras=extras,
                    graphs={k:h.fingerprint(v) for k,v in graphs.items()})
+    video.stamp(receipt, output)
     return graphs, receipt
 
 

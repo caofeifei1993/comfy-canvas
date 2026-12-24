@@ -313,6 +313,38 @@ header > .bar {
 #new svg {
   color: var(--lime);
 }
+#image-new {
+  bottom: 22px;
+  right: 154px;
+  height: 42px;
+  border-radius: 11px;
+  padding: 0 16px;
+  font-size: 13px;
+  color: var(--blue);
+}
+#image-tool {
+  display: none;
+  color: var(--blue);
+}
+.ref-foot .make-picture,
+.image-actions [data-action=image-use] {
+  color: var(--blue);
+  background: #91bfff14;
+}
+.image-actions {
+  flex-wrap: wrap;
+}
+.record .detail {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1130px) {
+  #image-new { display: none; }
+  #image-tool { display: inline-flex; }
+}
+@media (max-width: 380px) {
+  .rail #image-tool { width: 24px; }
+  .rail { gap: 1px; }
+}
 .hint {
   color: #858791;
   position: fixed;
@@ -524,7 +556,7 @@ kbd {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .img-tools {
   position: absolute;
@@ -636,6 +668,7 @@ textarea::placeholder {
   color: #c8cbd4;
 }
 .combo,
+.spec,
 .settings {
   height: 33px;
   padding: 0 11px;
@@ -653,7 +686,8 @@ textarea::placeholder {
   width: 13px;
   color: #a5a9b1;
 }
-.combo select {
+.combo select,
+.spec select {
   position: absolute;
   inset: 0;
   opacity: 0;
@@ -661,14 +695,21 @@ textarea::placeholder {
   width: 100%;
 }
 .combo:hover,
+.spec:hover,
 .settings:hover {
   background: #33343b;
 }
 .spec {
-  margin-left: 6px;
-  font-size: 12px;
-  color: #a3a7b1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
+.spec:focus-within,
+.combo:focus-within { outline: 2px solid var(--lime); }
+.spec i { border: 1.5px solid currentColor; border-radius: 2px; }
+.spec .wide { width: 15px; height: 10px; }
+.spec .tall { width: 10px; height: 15px; }
+.spec .square { width: 13px; height: 13px; }
+.spec svg { width: 13px; color: #a5a9b1; }
 .settings.tuned {
   color: var(--lime);
 }
@@ -883,6 +924,92 @@ dialog select:focus {
 dialog .primary {
   margin-top: 18px;
 }
+dialog:has(#image-form) {
+  width: min(512px, 94vw);
+}
+#image-form .img-tabs,
+#image-form .img-fields {
+  display: flex;
+  gap: 10px;
+}
+#image-form .img-tabs {
+  border-radius: 10px;
+  background: #16171b;
+  padding: 4px;
+}
+#image-form .img-tabs button {
+  flex: 1;
+  font-size: 13px;
+  color: #a3a6b2;
+  min-height: 36px;
+}
+#image-form .img-tabs [aria-pressed=true] {
+  color: var(--blue);
+  background: #283445;
+}
+#image-form textarea {
+  resize: vertical;
+  width: 100%;
+  min-height: 88px;
+  line-height: 1.6;
+  border: 1px solid #3a3c44;
+  background: #16171b;
+  border-radius: 10px;
+  padding: 10px 12px;
+  outline: none;
+  user-select: text;
+}
+#image-form textarea:focus,
+#image-form input:focus,
+#image-form select:focus {
+  border-color: var(--blue);
+}
+#image-form .img-fields label {
+  min-width: 0;
+  flex: 1;
+}
+#image-form .img-fields label:first-child { flex: 1.5; }
+#image-form :is(select, input) { min-width: 0; }
+#image-form .img-setup,
+#image-form .img-actions,
+#image-form .img-remember {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+#image-form .img-setup {
+  background: #31413555;
+  padding: 9px 12px;
+  border-radius: 8px;
+  justify-content: space-between;
+  color: #d2e9bf;
+}
+#image-form [data-download] { color: var(--lime); }
+#image-form details {
+  margin-top: 10px;
+  color: #aeb1bd;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+#image-form code { display: block; user-select: text; }
+#image-form summary { color: var(--blue); cursor: pointer; }
+#image-form .img-api {
+  background: #1a1b20;
+  border-radius: 10px;
+  padding: 12px;
+}
+#image-form .img-api label.field { margin: 9px 0; gap: 4px; }
+#image-form .img-actions { margin-top: 10px; }
+#image-form [data-config] { padding: 6px 9px; background: #ffffff0c; }
+#image-form [data-config=save] { background: #263e59; color: #badaff; }
+#image-form [data-config=clear] { color: #ff9b97; }
+#image-form .img-foot,
+#image-form .detail { color: #aeb1bd; font-size: 12px; }
+#image-form [role=alert] { color: #ff9b97; margin-top: 8px; }
+#image-form .primary { margin-top: 14px; }
 dialog .choice {
   width: 100%;
   display: flex;

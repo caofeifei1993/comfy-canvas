@@ -57,7 +57,9 @@ const legacy = {
       p = url.pathname;
     if (url.origin === origin) {
       if (req.method() === 'GET') {
-        if (p === '/api/status') return route.fulfill({ json: { jobs: [], refReady: true, error: '' } });
+        if (p === '/api/status') return route.fulfill({ json: {
+          jobs: [], refReady: true, error: '', videoSizes: ['864x480', '720x1280', '768x768'],
+        } });
         if (p.startsWith('/assets/')) return route.fulfill({ path: path.join(web, 'scenery.svg') });
         if (p === '/' || /^\/[\w.-]+\.(?:css|js|svg)$/.test(p))
           return route.fulfill({ path: path.join(web, p === '/' ? 'index.html' : p) });
@@ -144,7 +146,18 @@ const legacy = {
     assert.deepEqual(await board(), clone);
     await $('#undo').click();
     await shot(1).locator('textarea').fill('抬眼微笑');
-    await shot(1).locator('select').selectOption('8');
+    await shot(1).getByLabel('视频时长').selectOption('8');
+    const size = shot(1).getByLabel('视频分辨率');
+    await size.selectOption('720x1280');
+    assert.deepEqual((await payloads()).map((p) => p.size), ['864x480', '720x1280']);
+    await $('#undo').click();
+    assert.equal(await size.inputValue(), '864x480');
+    await $('#redo').click();
+    assert.equal(await size.inputValue(), '720x1280');
+    await shot(1).locator('.settings').click();
+    assert.match(await $('#body').innerText(), /1440×2560/);
+    assert.match(await $('#body').innerText(), /2880×5120/);
+    await $('#dismiss').click();
     await ref(0).locator('[data-media="0"]').click();
     const initialRefs = await payloads();
     await replace(ref(0), 'first');
@@ -157,6 +170,7 @@ const legacy = {
       ],
     );
     assert.deepEqual(shared[0].refs, shared[1].refs);
+    assert.deepEqual(shared.map((p) => p.size), ['864x480', '720x1280']);
     assert.equal(shared[0].refs[0], String(id).padStart(64, '0'));
     assert.equal(shared[1].refs[1], 'b'.repeat(64));
     assert.equal(await $('.source-chip img[src$="1.png"]').count(), 2);

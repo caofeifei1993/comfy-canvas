@@ -1,4 +1,5 @@
 import { jobTrash } from './job-trash.js';
+import { imageDialog } from './image-gen.js';
 import { generationQueue } from './queue.js';
 import { bindEditor } from './opencut.js';
 import { editHistory } from './edits.js';
@@ -33,6 +34,8 @@ import {
   openHelp,
   openSettings,
   openUpscale,
+  defaultVideoSize,
+  videoSizeField,
   resolution,
   examples,
   openStatus,
@@ -364,6 +367,7 @@ function add(source = {}, at = null, focus = true, shared = null) {
     mode: source.mode || 'fl2va',
     guideMethod: source.guideMethod,
     duration: source.duration || 5,
+    size: source.size || defaultVideoSize,
     upscale: source.upscale || 'off',
     method: source.method || 'turbo8',
     effects: [...(source.effects || [])],
@@ -389,7 +393,7 @@ function branch(m, at) {
     ? { x: m.pos.x - 29, y: m.pos.y + el.offsetHeight + 58 }
     : { x: m.pos.x + 470, y: m.pos.y };
   const p = at ? { x: at.x - (compact() ? 207 : 0), y: at.y - (compact() ? 0 : 203) } : start;
-  const s = add({ mode, method, duration: sibling?.duration }, null, false, m);
+  const s = add({ mode, method, duration: sibling?.duration, size: sibling?.size }, null, false, m);
   placeBranch(s, p, at, siblings);
   message(shotName(s) + ' 已连接 ' + materialName(m));
 }
@@ -442,7 +446,7 @@ function nextShot(source, at) {
     : compact()
       ? { x: source.pos.result.x - 18, y: source.pos.result.y + output.offsetHeight + 64 }
       : { x: source.pos.result.x + output.offsetWidth + 110, y: source.pos.result.y };
-  const s = add({ frameOnly: true, mode: 'fl2va', method: 'pika6' }, null, false);
+  const s = add({ frameOnly: true, mode: 'fl2va', method: 'pika6', size: jobs[source.job].size }, null, false);
   connectFrame(source, s);
   placeBranch(s, p, at, []);
 }
@@ -800,7 +804,7 @@ function refs(s) {
               '</button>',
           )
           .join('')
-      : icon('FileImage') + 'PNG / JPG / WebP') +
+      : '<button class="make-picture" data-do="make-picture">' + icon('WandSparkles') + '生成图片</button>') +
     '<div class="spacer"></div>' +
     (imgs.length < maxPics
       ? '<button data-do="more">' +
@@ -841,16 +845,14 @@ function settingsRow(s) {
         ' 秒</option>',
     ).join('') +
     '</select></label>' +
-    '<span class="spec">' +
-    icon('RectangleHorizontal') +
-    resolution(s.upscale) +
-    '</span><div class="spacer"></div>' +
+    videoSizeField(s, status.videoSizes) +
+    '<div class="spacer"></div>' +
     '<button data-do="settings" class="settings ' +
     ((s.upscale && s.upscale !== 'off') || s.effects.length || s.method !== 'turbo8' || s.seed != null
       ? 'tuned'
       : '') +
     '" title="' +
-    esc(methodName(s.method)) +
+    esc(methodName(s.method)) + (s.upscale && s.upscale !== 'off' ? ' · 超分后 ' + resolution(s.upscale, s.size) : '') +
     '">' +
     icon('SlidersHorizontal') +
     '参数</button>';
@@ -975,7 +977,7 @@ function renderJob(s, redraw = true) {
           ? '<button class="port socket out output-port" data-socket="output" aria-label="拖到下一个镜头取帧" title="拖到镜头或空白处，自动提取尾帧"></button>' +
             '<button class="port socket out upscale-out" data-socket="up-out" aria-label="拖出原片连接超分" title="拖到空白处新建超分节点，或接到已有超分节点"></button>'
           : '') +
-        head(s, 'Film', '视频输出', '<span class="small">' + j.duration + ' 秒 · 24 fps</span>' + removeRecordButton(j, true)) +
+        head(s, 'Film', '视频输出', '<span class="small">' + resolution(null, j.size) + ' · ' + j.duration + ' 秒 · 24 fps</span>' + removeRecordButton(j, true)) +
         (j.state === 'done'
           ? video(j) +
             '<div class="output-branches"><button class="continue-shot" data-do="next-shot">' +
@@ -1389,6 +1391,7 @@ function materialMenu(m) {
   const targets = linked(m);
   const choices = [
     ['Plus', '新建共享镜头', () => branch(m), '新镜头会跟随这份素材更新'],
+    ['WandSparkles', '生成图片', () => openImages(), '本地 ComfyUI 或图片 API'],
     ['Upscale', '接超分节点', () => addUpscaler(m), '处理当前图片或视频，不生成镜头'],
     ...upTargets(m).map((u) => ['X', '断开超分 ' + num(u), () => linkUpscaler(u, null)]),
     ...board.shots
@@ -1500,6 +1503,8 @@ function mediaAction(m, button) {
     return;
   }
   switch (button.dataset.do) {
+    case 'make-picture':
+      return openImages();
     case 'up-add':
       return addUpscaler(m);
     case 'branch':
@@ -1618,7 +1623,14 @@ nodes.addEventListener('change', (e) => {
   }
   if (!e.target.matches('select')) return;
   const s = shotFrom(e.target);
-  s.duration = Number(e.target.value);
+  if (e.target.name === 'videoSize') {
+    s.size = e.target.value;
+    const [width, height] = s.size.split('x').map(Number);
+    const notice = [];
+    if (Math.min(width, height) >= 720) notice.push('高分辨率需要更多内存和时间，建议先选 5 秒');
+    if (s.upscale && s.upscale !== 'off') notice.push('自动超分后 ' + resolution(s.upscale, s.size));
+    if (notice.length) message(notice.join('。'));
+  } else s.duration = Number(e.target.value);
   settingsRow(s);
   save();
 });
@@ -1630,7 +1642,7 @@ function showRecords() {
     records.innerHTML =
       '<div class="empty">' +
       icon('History') +
-      '还没有生成记录<p class="detail">生成的视频会保存在这台 Mac 上</p></div>';
+      '还没有生成记录<p class="detail">图片和视频会保存在这台 Mac 上</p></div>';
     return;
   }
   records.querySelector('.empty')?.remove();
@@ -1719,6 +1731,43 @@ const trash = jobTrash(workspace, board,
     if (!drawer.hidden) showRecords();
   });
 const queuePanel = generationQueue(closeDrawer, poll);
+function openImages(previous) {
+  closeDrawer();
+  imageDialog((job) => {
+    jobs[job.id] = job;
+    drawer.hidden = false;
+    showRecords();
+    drawer.scrollTop = 0;
+    poll();
+    message('图片已加入生成队列');
+  }, previous);
+}
+$('#image-new').onclick = $('#image-tool').onclick = () => openImages();
+
+function usePicture(job) {
+  const addPicture = async (shot) => {
+    const { id } = await api('/api/images/' + job.id + '/material', {});
+    if (shot && (!board.shots.includes(shot) || busy(shot) || isText(shot)))
+      throw Error('镜头已变化或素材正在上传，请重新选择');
+    closeDrawer();
+    clearSelection();
+    const source = { refs: [id], mode: shot?.mode || 'fl2va' };
+    if (shot) return newMaterial(shot, source);
+    const m = makeMaterial(board, source, { x: compact() ? 29 : 0, y: range().b + 64 });
+    mountMaterial(m);
+    select(m, panelOf(m));
+    connect();
+    fitCards([panelOf(m)]);
+  };
+  const option = (s) => () => addPicture(s).catch((err) => message(err.message));
+  choose('用作图片素材', [
+    ['Plus', '放到画布', option(), '新建独立素材，可拖线连接镜头或超分'],
+    ...board.shots.filter((s) => !isText(s)).map((s) => [
+      'Clapperboard', '连接 ' + shotName(s), option(s),
+      hasMedia(materialOf(s) || { refs: [] }) ? '改接新素材，保留原素材节点和已有成片' : '使用这张图片作为参考',
+    ]),
+  ]);
+}
 function closeDrawer() {
   queuePanel.close();
   drawer.querySelectorAll('video').forEach((el) => el.pause());
@@ -1739,6 +1788,12 @@ document.addEventListener('click', async (e) => {
     j = jobs[key];
   try {
     switch (el.dataset.action) {
+      case 'image-use':
+        usePicture(j);
+        break;
+      case 'image-reuse':
+        openImages(j);
+        break;
       case 'trash':
         trash.confirm(j);
         break;
@@ -1757,7 +1812,8 @@ document.addEventListener('click', async (e) => {
         const manual = j?.sourceJob || j?.sourceAsset;
         ask(
           manual ? '停止本次超分？' : '停止这次生成？',
-          manual ? '原文件和生成记录都会保留。' : '已完成的阶段和日志将保留，本次任务不会重新提交。',
+          j?.provider === 'api' ? '本机会停止等待结果，服务商可能仍在处理并计费。' :
+            manual ? '原文件和生成记录都会保留。' : '已完成的阶段和日志将保留，本次任务不会重新提交。',
           manual ? '停止超分' : '停止生成',
           async () => {
             await api('/api/jobs/' + key + '/cancel', {});
@@ -1786,7 +1842,9 @@ async function poll() {
     const version = recordVersion;
     const next = await api('/api/status');
     if (version !== recordVersion) return;
+    const sizesChanged = JSON.stringify(status.videoSizes) !== JSON.stringify(next.videoSizes);
     status = next;
+    if (sizesChanged) board.shots.forEach(settingsRow);
     const updated = Object.fromEntries(status.jobs.map((j) => [j.id, j]));
     // A submission can complete while an older status request is in flight.
     for (const j of values()) if (!known.has(j.id) && !updated[j.id]) updated[j.id] = j;

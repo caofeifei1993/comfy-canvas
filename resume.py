@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 import ref2va
-from h3 import catalog, graphs as h, runner
+from h3 import catalog, graphs as h, runner, video
 from h3.paths import COMFY, NODES, SHARED
 from h3.validation import digest, require
 
@@ -55,7 +55,15 @@ def validate_version(version, manifest):
         expected = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in files}
         sources = (Path(runner.__file__), NODES / "shot_memory.py", NODES / "conditioning.py",
                    COMFY / "comfyui_version.py")
-        require(version["source"] == {p.name: digest(p) for p in sources}, "执行环境已变化，无法沿用旧缓存")
+        current = {p.name: digest(p) for p in sources}
+        # Only the decoded-size check changed between these exact runner versions.
+        # Old 864×480 packages still pass the same graph, weights and cache checks.
+        old = "cfd5e46023f0c24bb0f703f1cc00b2f8ec5d08a596e0a6c85faa6f4460a1cea5"
+        new = "20dedee2a36c9e1e29010d054695107011d870cc3c0d135eff9c85917367e875"
+        if ("output_size" not in manifest and current["runner.py"] == new
+                and version["source"].get("runner.py") == old):
+            current["runner.py"] = old
+        require(version["source"] == current, "执行环境已变化，无法沿用旧缓存")
     require(version["weights"] == expected, "模型版本不匹配或缺少校验信息，无法沿用旧缓存")
 
 
@@ -66,8 +74,13 @@ def package_graphs(folder, job):
     plan = h.load(path)
     key = job.get("packageId", job["id"])
     require(re.fullmatch(r"[0-9a-f]{32}", key), "原任务编号无效")
+    size = job.get("size", video.DEFAULT)
+    work, output = video.dimensions(size)
     if job["mode"] == "ref2va":
-        require(plan == dict(id=key, **{k: job[k] for k in REF_FIELDS}), "镜头表与原任务不一致")
+        expected = dict(id=key, **{k: job[k] for k in REF_FIELDS})
+        if size != video.DEFAULT:
+            expected["size"] = size
+        require(plan == expected, "镜头表与原任务不一致")
         graphs, manifest = ref2va.build(plan, h)
         require(h.load(package / "交接.json") == manifest, "交接表不符")
         for step, graph in graphs.items():
@@ -76,6 +89,7 @@ def package_graphs(folder, job):
         shot, = plan["shots"]
         require(job["mode"] in ("fl2va", "t2va") and shot.get("mode","fl2va") == job["mode"]
                 and plan["project_id"] == "Canvas_" + key
+                and plan["work_size"] == list(work) and plan["preview_size"] == list(output)
                 and shot["seed"] == job["seed"] and shot["prompt"] == job["prompt"]
                 and plan["method"] == job["method"] and plan["loras"] == job["effects"]
                 and shot["frames"] == job["duration"] * 24

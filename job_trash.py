@@ -35,7 +35,7 @@ def list_recycled(engine):
         job = record(folder)
         item = {k: job[k] for k in ("id", "state", "created", "duration", "seed", "upscaleReady",
                                      "sourceJob", "sourceAsset", "assetKind", "width", "height",
-                                     "upscale", "mode", "method") if k in job}
+                                     "upscale", "mode", "method", "provider", "size", "model") if k in job}
         info = folder.with_suffix(".json")
         date = info if info.is_file() and not info.is_symlink() else folder
         item.update(prompt=job.get("prompt", "")[:180], removed=date.stat().st_mtime)

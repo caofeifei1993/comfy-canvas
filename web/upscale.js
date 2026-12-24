@@ -105,7 +105,7 @@ export function paintUpscaleCard(card, {
           : missingModel
             ? '本机缺少所选超分权重'
             : '';
-    content.innerHTML = `<form>${srFields(preset, 'node', slot && (image ? 'image' : 'video'))}</form>
+    content.innerHTML = `<form>${srFields(preset, 'node', slot ? (image ? 'image' : 'video') : original ? null : 'video', original?.size)}</form>
       <p class="detail${error ? ' danger' : ''}">${esc(detail)}</p>
       <button type="button" class="primary" data-do="up-start" ${blocked ? 'disabled' : ''}>
       ${icon('Upscale')}${blocked || (error ? '重试超分' : '开始超分')}</button>`;

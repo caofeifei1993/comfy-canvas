@@ -19,6 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 import media
+import image_generation
 import oc_storage
 from background import LaunchAgent
 from h3 import diagnostics
@@ -165,6 +166,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def project_request(self, path, engine):
         if self.command in ("GET", "HEAD"):
+            if path == "/api/images/settings":
+                return self.reply(dict(image_generation.inventory(), api=engine.scheduler.image_credentials.public()))
+            if match := re.fullmatch(f"/images/({JOB_PATTERN})[.]png", path):
+                return self.file(engine.image_path(match[1]))
             if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})/([0-9]{{1,3}})[.]png", path):
                 frame = media.decode_frame(self.output_path(engine, match[1]), int(match[2]))
                 self.send_response(200)
@@ -212,6 +217,15 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/assets/video", "/api/assets/audio"):
                 return self.reply(media.receive(self.rfile, n, path.rsplit("/", 1)[1], engine.assets))
             require(0 <= n <= (25*1024**2 if path == "/api/assets" else 65536), "文件过大，单图上限 25 MB")
+            if path == "/api/images/settings":
+                return self.reply(engine.scheduler.image_credentials.configure(json.loads(self.rfile.read(n))))
+            if path == "/api/images":
+                return self.reply(engine.add_image(json.loads(self.rfile.read(n))), 202)
+            if match := re.fullmatch(f"/api/images/({JOB_PATTERN})/material", path):
+                self.rfile.read(n)
+                with engine.lock:
+                    raw = engine.image_path(match[1]).read_bytes()
+                return self.reply(normalize_image(raw, engine.assets, preserve=True))
             if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})", path):
                 source = self.output_path(engine, match[1])
                 data = json.loads(self.rfile.read(n))

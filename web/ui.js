@@ -134,21 +134,44 @@ export function examples(onSelect) {
     list.map(([ico, name, text]) => [ico, name, () => onSelect(text), text]),
   );
 }
-const srSizes = { 2: '1728 × 960', 4: '3456 × 1920' };
-export const resolution = (preset) => srSizes[preset?.at(-1)] || '864 × 480';
-export function srFields(preset, mode = 'auto', assetKind) {
+export const defaultVideoSize = '864x480';
+export function resolution(preset, size = defaultVideoSize) {
+  const scale = { 2: 2, 4: 4 }[preset?.at(-1)] || 1;
+  return (/^\d{3,4}x\d{3,4}$/.test(size) ? String(size) : defaultVideoSize)
+    .split('x').map((n) => n * scale).join(' × ');
+}
+export function videoSizeField(shot, sizes) {
+  const selected = typeof shot.size === 'string' && /^\d{3,4}x\d{3,4}$/.test(shot.size)
+    ? shot.size : defaultVideoSize;
+  const groups = { 横屏: [], 竖屏: [], 方形: [] };
+  for (const size of sizes || [selected]) {
+    const [w, h] = size.split('x').map(Number);
+    const kind = w === h ? '方形' : w > h ? '横屏' : '竖屏';
+    const hint = size === defaultVideoSize ? ' · 默认' : Math.min(w, h) === 720 ? ' · 720p' : '';
+    groups[kind].push(`<option value="${esc(size)}" ${size === selected ? 'selected' : ''}>${resolution(null, size)}${hint}</option>`);
+  }
+  const options = Object.entries(groups).filter(([, items]) => items.length)
+    .map(([kind, items]) => `<optgroup label="${kind}">${items.join('')}</optgroup>`).join('');
+  const [width, height] = selected.split('x').map(Number);
+  const shape = width > height ? 'wide' : width < height ? 'tall' : 'square';
+  return `<label class="spec" title="视频分辨率 · 更高分辨率需要更多内存和时间">
+    <i class="${shape}"></i>${resolution(null, selected)}${icon('ChevronDown')}
+    <select aria-label="视频分辨率" name="videoSize" ${sizes ? '' : 'disabled'}>${options}</select></label>`;
+}
+export function srFields(preset, mode = 'auto', assetKind, size) {
   const required = mode !== 'auto',
     inline = mode === 'node';
   const enabled = preset && preset !== 'off';
   const scale = enabled ? preset.at(-1) : 'off';
   const kind = enabled && preset.startsWith('anime') ? 'anime' : 'general';
+  const zoom = (n) => assetKind ? n + '× 放大' : n + '× · ' + resolution(n, size).replaceAll(' ', '');
   function option(group, key, label, selected) {
     return `<label><input type="radio" name="${group}" value="${key}" ${key === selected ? 'checked' : ''}><span>${label}</span></label>`;
   }
   return `<div class="sr-options">
     ${inline ? '' : '<b>' + (required ? '从原文件生成超分版' : '生成后自动超分') + '</b>'}
     <div class="sr-line">${required ? '' : option('scale', 'off', '关闭', scale)}
-      ${option('scale', '2', assetKind ? '2× 放大' : '2× · 1728×960', scale)}${option('scale', '4', assetKind ? '4× 放大' : '4× · 3456×1920', scale)}</div>
+      ${option('scale', '2', zoom('2'), scale)}${option('scale', '4', zoom('4'), scale)}</div>
     <div class="sr-model">
       <div class="sr-line">${option('srKind', 'general', '通用 / 实拍', kind)}${option('srKind', 'anime', assetKind === 'image' ? '动漫' : '动漫视频', kind)}</div>
       ${inline || assetKind ? '' : '<p class="detail">Real-ESRGAN 逐帧处理，另存带原声的 MP4。4× 版耗时和文件体积更大。</p>'}
@@ -161,7 +184,7 @@ export function openUpscale(onSubmit, job) {
   dialog(
     job?.assetKind === 'image' ? '图片超分' : '视频超分',
     '<form>' +
-      srFields('general2', 'manual', job?.assetKind) +
+      srFields('general2', 'manual', job?.assetKind, job?.size) +
       '<p class="detail">仅处理原文件，无需生成镜头。进度和结果见「生成记录」。</p><button class="primary">开始超分</button></form>',
   );
   body.querySelector('form').onsubmit = async (e) => {
@@ -194,7 +217,7 @@ export function openSettings(s, onSave) {
       '</select></label><label class="field">随机种子<input type="number" min="0" max="4294967295" step="1" name="seed" value="' +
       (s.seed ?? '') +
       '" placeholder="留空则每次随机"></label>' +
-      srFields(s.upscale) +
+      srFields(s.upscale, 'auto', null, s.size) +
       '<div>效果 LoRA</div><div class="fx">' +
       Object.entries(fx)
         .map(
@@ -208,7 +231,7 @@ export function openSettings(s, onSave) {
             '</label>',
         )
         .join('') +
-      '</div><p class="detail">本机 MiniMax H3 · 864 × 480 · 24 fps<br>自动合成原声。绘本和赛璐珞只能选一种。</p>' +
+      '</div><p class="detail">本机 MiniMax H3 · 原片 ' + resolution(null, s.size) + ' · 24 fps<br>自动合成原声。绘本和赛璐珞只能选一种。</p>' +
       '<button class="primary">保存参数</button></form>',
   );
   body.querySelector('form').onchange = (e) => {
@@ -239,7 +262,7 @@ function amount(bytes) {
   return bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(2) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB';
 }
 
-export function openStatus() {
+export function openStatus(initialGroup) {
   dialog('环境与模型', '<section id="setup"><p class="detail">正在检查本机配置…</p></section>');
   const root = $('#setup');
   const visible = () => modal.open && root.isConnected;
@@ -342,7 +365,12 @@ export function openStatus() {
     clearTimeout(timeout);
     try {
       const info = await api('/api/environment');
-      if (visible()) render(info);
+      if (visible()) {
+        const requested = info.groups.find((g) => g.id === initialGroup);
+        initialGroup = null;
+        if (requested?.missing.length && info.transfer.state !== 'running') confirmation(requested);
+        else render(info);
+      }
     } catch (err) {
       if (!visible()) return;
       root.innerHTML = '<p class="detail">' + esc(err.message) + '</p><button>重试</button>';
@@ -354,6 +382,7 @@ export function openStatus() {
 export function openHelp() {
   dialog(
     '使用画布',
+    '<p class="detail">点「生成图片」选择本地模型或配置图片 API。完成后在「生成记录」点「用作素材」，可以放到画布或直接连接镜头。</p>' +
     '<p class="detail">镜头顶部可切换文生视频、图生视频和全能参考。文生视频只使用提示词和生成参数，会隐藏当前镜头的素材和取帧连线。切回原模式可以继续使用素材。</p>' +
     '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、剪辑、素材和生成记录，删除后可在回收站恢复。</p>' +
     '<p class="detail">项目名旁的箭头可撤销或重做移动、复制、删除、换素材和连线。整组操作算一步，最多 60 步。在输入框内按快捷键只编辑文字。</p>' +
@@ -368,7 +397,7 @@ export function openHelp() {
       '<p class="detail">图生视频将取帧作为首帧，其余参考图依次用于后续引导。Ref2VA 会将取帧加在已有图片之后。合计最多 3 张图。</p>' +
       '<p class="detail">从素材的蓝色端口拖到镜头，或从镜头的绿色端口反向拖到素材。拖蓝点到空白处，或点素材上的「＋镜头」，可新建共享镜头。按 Esc 取消拖线。</p>' +
       '<p class="detail">替换素材会同步到所有关联镜头。点击连线或镜头中的素材名称可改接、断开或转为独立素材。已提交任务和历史视频不会变化。</p>' +
-      '<p class="detail">上传首帧参考图，写下动作、镜头和声音，点击「生成视频」。参考图会居中裁切，预览即为实际输入。</p>' +
+      '<p class="detail">写下动作、镜头和声音，点击时长旁的尺寸选择视频分辨率，再点「生成视频」。图生视频会按所选画幅居中裁切引导图，素材卡保留完整构图。</p>' +
       '<p class="detail">两张图依次是首帧、尾帧。三张图依次是首帧、中间帧、尾帧。已有两张时，新图会插入中间。</p>' +
       '<p class="detail">选择「全能参考 Ref2VA」或直接拖入视频。可用 1–3 张图、1 段视频和 1 段音频。点击素材标签明确用途，省略标签会自动关联。参考图保留完整构图。</p>' +
       '<p class="detail">视频至少 2 秒，最多截取前 15 秒，按 24 fps 转换。视频原声默认关闭，可选用原声或另加音频。32 GB 机器建议先用一张图和一段短视频。</p>' +
@@ -408,7 +437,7 @@ export function askResume(j, plan, action) {
     '继续生成？',
     '<form><p class="detail">' +
       (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') + esc(methodName(j.method)) +
-      ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed) + '</p>' +
+      ' · ' + resolution(null, j.size) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed) + '</p>' +
       '<div class="resume-plan"><b>将跳过</b><span>' + esc(skipped || '无可用缓存，将从头生成') + '</span>' +
       '<b>待执行</b><span>' + esc(pending.map((s) => stages[s]).join(' → ')) + '</span></div>' +
       '<p class="detail">' +
@@ -419,6 +448,7 @@ export function askResume(j, plan, action) {
   confirmForm(action);
 }
 export function label(j) {
+  if (j.mode === 'txt2img' && j.state === 'running') return j.provider === 'api' ? '等待图片 API 返回' : '本地生图中';
   if ((j.sourceJob || j.sourceAsset) && j.upscaleError) return '超分未完成';
   if (j.assetKind === 'image' && j.state === 'running') return '图片超分中';
   if (j.stage === 'upscale' && j.state === 'running')
@@ -483,7 +513,7 @@ export function video(j) {
     (j.upscaleReady
       ? `<div class="versions">
       <button data-version="video" aria-pressed="false">原片</button>
-      <button data-version="enhanced" aria-pressed="true">${j.sourceAsset ? j.upscale.at(-1) + '×' : resolution(j.upscale)} · ${j.upscale.startsWith('general') ? '通用' : '动漫'}</button>
+      <button data-version="enhanced" aria-pressed="true">${j.sourceAsset ? j.upscale.at(-1) + '×' : resolution(j.upscale, j.size)} · ${j.upscale.startsWith('general') ? '通用' : '动漫'}</button>
       <a download="Frame-${j.id.slice(0, 8)}-${j.upscale}.mp4" href="${projectUrl('/enhanced/' + j.id + '.mp4')}">${icon('Download')}超分版</a>
     </div>`
       : '') +
@@ -535,6 +565,24 @@ export function jobControls(j, onCanvas = false) {
       : '')
   );
 }
+export function pictureDetails(j) {
+  const model = j.model === 'zimage' ? 'Z-Image Turbo' : j.model.replace(/^ckpt:/, '');
+  return (j.provider === 'api' ? 'API · ' : '本地 · ') + model + ' · ' + j.size.replace('x', ' × ') +
+    (j.seed == null ? '' : ' · 种子 ' + j.seed);
+}
+function pictureRow(j) {
+  const src = projectUrl('/images/' + j.id + '.png');
+  const ready = j.state === 'done';
+  const active = ['queued', 'running', 'stopping'].includes(j.state);
+  return (ready ? `<div class="preview"><img class="sr-image" loading="lazy" src="${src}" alt="生成图片" /></div>` : '') +
+    '<p>' + esc(j.prompt) + '</p><p class="detail">' + esc(pictureDetails(j)) + '</p>' +
+    (j.error ? '<p class="danger">' + esc(j.error) + '</p>' : '') +
+    '<div class="row image-actions">' +
+    (active ? jobControls(j) : act(j, 'image-reuse', icon('Copy') + '复用')) +
+    (ready ? `<a class="action" download="Frame-${j.id.slice(0, 8)}.png" href="${src}">${icon('Download')}下载</a>` +
+      '<span class="spacer"></span>' + act(j, 'image-use', icon('ImagePlus') + '用作素材') : '') +
+    '</div>';
+}
 export function historyRow(j) {
   const date = new Date(j.created * 1000).toLocaleString('zh-CN', {
     month: '2-digit',
@@ -542,12 +590,14 @@ export function historyRow(j) {
     hour: '2-digit',
     minute: '2-digit',
   });
-  return (
+  const heading =
     '<div class="row">' +
     esc(label(j)) +
     '<div class="spacer"></div><time>' +
     esc(date) +
-    '</time>' + removeRecordButton(j) + '</div>' +
+    '</time>' + removeRecordButton(j) + '</div>';
+  if (j.mode === 'txt2img') return heading + pictureRow(j);
+  return heading +
     (j.state === 'done'
       ? mediaPreview(j)
       : j.state === 'running' && j.stage === 'upscale'
@@ -557,7 +607,8 @@ export function historyRow(j) {
     esc(j.prompt) +
     '</p><p class="detail">' +
     (j.sourceAsset ? esc(assetDetails(j)) : (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') +
-      esc(methodName(j.method)) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed)) +
+      esc(methodName(j.method)) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) +
+      ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed)) +
     '</p>' +
     (j.resumeFrom
       ? '<p class="detail">续跑自 ' + esc(j.resumeFrom.slice(0, 8)) +
@@ -568,6 +619,5 @@ export function historyRow(j) {
     (j.sourceAsset ? '' : act(j, 'reuse', icon('Copy') + '复用')) +
     '<span class="spacer"></span>' +
     jobControls(j) +
-    '</div>'
-  );
+    '</div>';
 }

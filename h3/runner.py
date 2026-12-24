@@ -191,7 +191,7 @@ def check_result(step, files, m):
             check=True,
         )
     elif step == "decode":
-        video_check(files[0], [864, 480], m["keep"])
+        video_check(files[0], m.get("output_size", [864, 480]), m["keep"])
 
 
 def execute(folder, graphs, m):

@@ -52,9 +52,9 @@ def submission(pkg, step, graph, complete=True):
     return dict(prompt_id=pid)
 
 
-def fixture(engine, count=3):
+def fixture(engine, count=3, **params):
     ref = fixture_asset(engine.assets)
-    job = make_job(dict(mode="ref2va", refs=[ref], seed=42, shotId="shot-a", prompt="保持角色外观。"),
+    job = make_job(dict(mode="ref2va", refs=[ref], seed=42, shotId="shot-a", prompt="保持角色外观。", **params),
                    engine.assets)
     folder = engine.jobs / job["id"]
     folder.mkdir()
@@ -177,7 +177,13 @@ class ResumeTests(unittest.TestCase):
             weights[file.name] = [file.stat().st_size, file.stat().st_mtime_ns]
         sources = [Path(runner.__file__), resume.NODES / "shot_memory.py", resume.NODES / "conditioning.py",
                    self.root / "comfyui_version.py"]
-        runner.record(logs / "版本.json", dict(job=m, weights=weights, source={p.name: digest(p) for p in sources}))
+        version = dict(job=m, weights=weights, source={p.name: digest(p) for p in sources})
+        version["source"]["runner.py"] = "cfd5e46023f0c24bb0f703f1cc00b2f8ec5d08a596e0a6c85faa6f4460a1cea5"
+        resume.validate_version(version, m)
+        changed = dict(m, output_size=[720, 1280])
+        with self.assertRaisesRegex(ValueError, "执行环境"):
+            resume.validate_version(dict(version, job=changed), changed)
+        runner.record(logs / "版本.json", version)
         dest = self.root / "shared" / m["transfer"][0]["to"]
         dest.parent.mkdir(parents=True, exist_ok=True)
         frames = {"__list__": [{"__dict__": {"resolved_frame_index": 0}}]}
@@ -196,6 +202,23 @@ class ResumeTests(unittest.TestCase):
         file.write_bytes(b"changed version")
         with self.assertRaisesRegex(ValueError, "模型版本"):
             resume.inspect(copy, new)
+        self.submit.assert_not_called()
+
+    def test_portrait_and_legacy_size(self):
+        engine = self.engine
+        key = fixture(engine, 1, size="720x1280")
+        plan = engine.resume_plan(key).summary()
+        self.assertEqual(plan["next"], "sample")
+        engine.records[key]["size"] = "1280x720"
+        with self.assertRaisesRegex(ValueError, "镜头表"):
+            engine.resume_plan(key)
+        engine.records[key]["size"] = "720x1280"
+        new = engine.resume_job(key, plan)
+        self.assertEqual(new["size"], "720x1280")
+        self.assertEqual(resume.inspect(engine.jobs / new["id"], new).summary(), dict(plan, interrupted=False))
+        legacy = fixture(engine, 1)
+        del engine.records[legacy]["size"]
+        self.assertEqual(engine.resume_plan(legacy).summary()["next"], "sample")
         self.submit.assert_not_called()
 
     def test_no_completed_stages(self):
