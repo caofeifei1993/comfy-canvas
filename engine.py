@@ -20,6 +20,7 @@ import uuid
 
 from h3 import catalog, diagnostics, video as video_sizes
 from h3.downloads import Transfers
+import colab_link
 import image_api
 import image_generation
 import video_api
@@ -131,12 +132,15 @@ def make_job(params, assets):
     else:
         require(type(seed) is int and 0 <= seed < 2**32, "种子需为 0 到 4294967295 的整数")
     require(method in METHODS, "不支持的采样配置")
+    catalog.video_route(params)
     require(isinstance(effects, list) and all(v in EFFECTS for v in effects)
             and len(set(effects)) == len(effects)
             and not {"paint", "cel"}.issubset(effects), "效果组合无效")
     job = dict(id=uuid.uuid4().hex, created=time.time(), state="queued", prompt=prompt.strip(),
                 mode=mode, size=size, clip=clip, audio=audio, soundtrack=soundtrack,
                 method=method, refs=refs, duration=duration, effects=effects, seed=seed)
+    if params.get("videoModel", "h3") != "h3":
+        job["videoModel"] = params["videoModel"]
     if "shotId" in params:
         shot_id = params["shotId"]
         require(isinstance(shot_id, str) and 0 < len(shot_id) <= 128, "镜头编号无效")
@@ -184,6 +188,8 @@ def prepare(folder, job, assets):
                                           "prompt","seed","effects","duration")}
         if size != video_sizes.DEFAULT:
             plan["size"] = size
+        if "videoModel" in job:
+            plan["videoModel"] = job["videoModel"]
         for _, _, key, ext in ref2va.sources(plan):
             filename = key+"."+ext
             shutil.copyfile(assets / filename, folder / filename)
@@ -210,6 +216,8 @@ def prepare(folder, job, assets):
     plan = dict(project_id="Canvas_" + job["id"], method=job["method"], loras=job["effects"],
                 fps=24, target_frames=n, work_size=list(work), preview_size=list(output),
                 audio="", shots=[shot])
+    if "videoModel" in job:
+        plan["videoModel"] = job["videoModel"]
     path = folder / "镜头表.json"
     write_json(path, plan)
     return [sys.executable, "-B", str(FL2VA)], [str(path), "S01", str(folder / "H3"),
@@ -242,11 +250,10 @@ def preflight(data, job=None, *, queued=False):
     if not queued:
         require(not diagnostics.occupied(), "本机 8197 端口已有服务在运行，请等它结束再生成")
     if job:
-        route = "ref2va" if job["mode"] == "ref2va" else job["method"]
-        catalog.check_files(route, job["effects"])
+        catalog.check_files(catalog.video_route(job), job["effects"])
     else:
         require(any(all(map(catalog.installed, catalog.GROUPS[key]))
-                    for key in ("ref2va", *METHODS)), "请在「环境与模型」下载所需模型")
+                    for key in catalog.VIDEO_ROUTES), "请在「环境与模型」下载所需模型")
 
 
 class Cancelled(Exception):
@@ -284,6 +291,10 @@ class Scheduler:
         self.ready = threading.Condition(self.lock)
         self.paused = False
         self.transfers = Transfers()
+        self.remote = None
+        self.last_address = ""
+        self.gpu_operation = None
+        self.drive_prompt = None
         self.image_credentials = image_api.Credentials()
         self.video_profiles = video_models.Profiles()
         self.closing = False
@@ -293,6 +304,9 @@ class Scheduler:
     def busy(self):
         with self.lock:
             return any(engine.busy() for engine in self.engines)
+
+    def check_gpu_idle(self):
+        require(not (self.gpu_operation or {}).get("running"), "请等待 GPU 操作完成")
 
     def enqueue(self, engine, job):
         with self.ready:
@@ -377,12 +391,31 @@ class Engine:
 
     def start_download(self, group):
         with self.lock:
+            self.scheduler.check_gpu_idle()
             require(not self.scheduler.closing, "服务正在关闭")
             require(not self.scheduler.busy(), "请等待当前任务结束再下载")
             return self.transfers.start(group)
 
+    def connect(self, address):
+        require(isinstance(address, str), "模型地址无效")
+        with self.lock:
+            self.scheduler.check_gpu_idle()
+            previous = self.scheduler.remote
+        config = colab_link.Transport(address).check() if address else None
+        with self.lock:
+            self.scheduler.check_gpu_idle()
+            require(self.scheduler.remote is previous, "连接已变化，请刷新后重试")
+            require(not self.scheduler.closing and not self.scheduler.busy()
+                    and self.transfers.status["state"] != "running", "请等队列和下载完成后再切换生成环境")
+            self.scheduler.remote = config
+            self.scheduler.gpu_operation = None
+            if config:
+                self.scheduler.last_address = address
+        return {"remote": config}
+
     def stop_when_idle(self):
         with self.lock:
+            self.scheduler.check_gpu_idle()
             require(self.transfers.status["state"] != "running", "请先在「环境与模型」停止下载")
             require(not self.scheduler.busy(),
                     "还有任务运行或排队，请等生成完成或在画布中停止任务后再关闭。")
@@ -404,6 +437,7 @@ class Engine:
         ids = {job.get("shotId") for job in jobs}
         require(len(jobs) == 1 or (None not in ids and len(ids) == len(jobs)), "镜头编号缺失或重复")
         with self.lock:
+            self.scheduler.check_gpu_idle()
             require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
             require(not any(j.get("shotId") in ids and j.get("shotId") and not j.get("sourceJob")
@@ -413,7 +447,11 @@ class Engine:
             for job in jobs:
                 if job["id"] in configs:
                     continue
-                route = (job["mode"], job["method"], tuple(job["effects"]))
+                if self.scheduler.remote:
+                    colab_link.check_ready(self.scheduler.remote, job)
+                    job["backend"] = "colab"
+                    continue
+                route = (catalog.video_route(job), tuple(job["effects"]))
                 if route not in checked:
                     preflight(self.data, job, queued=busy)
                     checked.add(route)
@@ -439,6 +477,8 @@ class Engine:
         with self.lock:
             src = self.records.get(key)
             require(src and src["state"] == "failed", "只能继续失败的生成任务")
+            require(src.get("backend") != "colab", "远程任务请用「复用」重新生成")
+            require(not self.scheduler.remote, "本机缓存请先切回本机生成")
             require(src.get("mode") != "txt2img", "图片任务请从生成记录重新提交")
             require(src.get("provider") != "api", "视频 API 不能从本地缓存续跑，请先核对服务商任务")
             require(not any(j.get("resumeFrom") == key and j["state"] != "cancelled"
@@ -452,6 +492,7 @@ class Engine:
 
     def resume_job(self, key, params):
         with self.lock:
+            self.scheduler.check_gpu_idle()
             require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
             require(key not in self.resuming, "正在准备续跑，请勿重复操作")
@@ -484,12 +525,17 @@ class Engine:
                 self.resuming.discard(key)
 
     def add_image(self, params):
-        job, config = image_generation.plan(params, self.scheduler.image_credentials)
+        job, config = image_generation.plan(params, self.scheduler.image_credentials, self.assets)
         with self.lock:
+            self.scheduler.check_gpu_idle()
+            if job["provider"] == "colab":
+                require(self.scheduler.remote, "请先连接 Colab")
+                colab_link.check_ready(self.scheduler.remote, job)
+                job["backend"] = "colab"
             require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
-            require(diagnostics.free_gib(self.data) > (0.25 if config else 4), "图片任务可用磁盘空间不足")
-            job.update(id=uuid.uuid4().hex, state="queued", created=time.time())
+            require(diagnostics.free_gib(self.data) > (0.5 if config or job["provider"] == "colab" else 4), "图片任务可用磁盘空间不足")
+            job.update(id=uuid.uuid4().hex, state="queued", stage="prepare", created=time.time())
             folder = self.jobs / job["id"]
             folder.mkdir()
             try:
@@ -509,6 +555,8 @@ class Engine:
         return self.jobs / key / "image.png"
 
     def generate_image(self, job):
+        if job.get("backend") == "colab":
+            return self.render(job)
         folder = self.jobs / job["id"]
         with self.lock:
             config = self.image_requests.pop(job["id"], None)
@@ -543,6 +591,7 @@ class Engine:
         preset = params.get("upscale")
         upscale.validate(preset)
         with self.lock:
+            self.scheduler.check_gpu_idle()
             require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
             src = self.records.get(key)
@@ -553,7 +602,7 @@ class Engine:
             require((folder/"video.mp4").is_file(), "找不到原片")
             job = {k: v for k, v in src.items() if k in (
                 "mode", "refs", "audio", "clip", "clipHasAudio", "clipDuration", "soundtrack",
-                "duration", "size", "method", "effects", "prompt", "seed", "model", "provider", "videoApi", "frames")}
+                "duration", "size", "videoModel", "method", "effects", "prompt", "seed", "model", "provider", "videoApi", "frames")}
             require(not src.get("sourceAsset"), "请从原素材发起超分")
             return self._enqueue_upscale(folder/"video.mp4", dict(job, sourceJob=key, upscale=preset))
 
@@ -579,6 +628,7 @@ class Engine:
             job.update(width=track["width"], height=track["height"], frames=int(track["nb_frames"]),
                        duration=round(float(track["duration"]), 2))
         with self.lock:
+            self.scheduler.check_gpu_idle()
             require(not self.scheduler.closing, "服务正在关闭")
             require(self.transfers.status["state"] != "running", "请等待模型下载完成")
             require(not any(j.get("sourceAsset") == key and j["state"] in ACTIVE
@@ -645,22 +695,30 @@ class Engine:
             queue_info = dict(paused=self.scheduler.paused, waiting=len(waiting), running=running)
         error = ""
         busy = self.scheduler.busy()
-        if not busy:
+        remote = self.scheduler.remote
+        if remote:
+            try:
+                colab_link.check_ready(remote)
+            except ValueError as exc:
+                error = str(exc)
+        elif not busy:
             try:
                 preflight(self.data)
             except (OSError, ValueError) as exc:
                 error = str(exc)
         for job in jobs:
             self.progress(job)
-        ready = not ref2va.missing_weights()
+        ready = (("ref2va" in remote["groups"] or bool(remote.get("lazy"))) and not error) if remote else not ref2va.missing_weights()
         transfer = self.transfers.status.copy()
         downloading = transfer["state"] == "running"
         progress = None
         if downloading and transfer.get("group") in ("ref2va", "all") and transfer.get("total"):
             progress = round(transfer["received"] * 100 / transfer["total"], 1)
-        return dict(app="framecanvas-h3", upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
-                    videoModels=dict(local=video_models.local_models(), api=self.scheduler.video_profiles.choices()),
-                    videoSizes=list(video_sizes.PRESETS), refProgress=progress, downloading=downloading, queue=queue_info,
+        return dict(app="framecanvas-h3", remote=remote, gpuOperation=self.scheduler.gpu_operation,
+                    upscaleModels=upscale.available(), jobs=jobs, error=error, refReady=ready,
+                    videoSizes=list(video_sizes.PRESETS), videoModels=list(catalog.VIDEO_MODELS),
+                    videoCatalog=dict(local=video_models.local_models(), api=self.scheduler.video_profiles.choices()),
+                    refProgress=progress, downloading=downloading, queue=queue_info,
                     busyElsewhere=busy and not any(j["state"] in ACTIVE for j in jobs),
                     free=round(shutil.disk_usage(self.data).free / 2**30, 1))
 
@@ -695,6 +753,16 @@ class Engine:
 
     def render(self, job):
         folder = self.jobs / job["id"]
+        if job.get("backend") == "colab":
+            def change(stage, progress=None):
+                if stage != job.get("stage") or job.get("modelProgress") != progress:
+                    self.change(job, stage=stage, modelProgress=progress)
+            try:
+                colab_link.generate(self.scheduler.remote, folder, self.assets, job, change,
+                                    lambda: job["state"] == "stopping")
+            except InterruptedError as exc:
+                raise Cancelled from exc
+            return
 
         def run(cmd):
             self.invoke(job, folder, cmd)

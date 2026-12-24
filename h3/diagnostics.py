@@ -11,7 +11,7 @@ from importlib import metadata
 
 from .catalog import GROUPS
 from .downloads import summary
-from .paths import COMFY, MODELS, NODES, PORT, ROOT, SHARED
+from .paths import COMFY, CUDA, MODELS, NODES, PORT, ROOT, SHARED
 
 
 def free_gib(path):
@@ -76,7 +76,10 @@ def upscale_missing():
 
 def problems():
     bad = []
-    if platform.system() != "Darwin" or platform.machine() != "arm64":
+    if CUDA:
+        if platform.system() != "Linux" or not shutil.which("nvidia-smi"):
+            bad.append("Colab 生成需要 Linux 和 NVIDIA GPU")
+    elif platform.system() != "Darwin" or platform.machine() != "arm64":
         bad.append("完整生成环境需要原生 Apple Silicon macOS")
     elif int(platform.mac_ver()[0].split(".")[0]) < 14:
         bad.append("推荐环境需要 macOS 14 或更新版本")
@@ -104,13 +107,16 @@ def check_nodes():
         "comfyui_version.py",
         "comfy_extras/nodes_minimax_h3.py",
         "custom_nodes/ComfyUI-GGUF/nodes.py",
-        "custom_nodes/ComfyUI-SolAttn-MPS/__init__.py",
-        "custom_nodes/ComfyUI-AppleSilicon-FP8/__init__.py",
+        *(() if CUDA else (
+            "custom_nodes/ComfyUI-SolAttn-MPS/__init__.py",
+            "custom_nodes/ComfyUI-AppleSilicon-FP8/__init__.py",
+        )),
     ):
         if not (COMFY / rel).is_file():
             bad.append("缺少 " + rel)
     gguf = COMFY / "custom_nodes/ComfyUI-GGUF/loader.py"
-    if not gguf.is_file() or "qwen3vl_merger" not in gguf.read_text(errors="replace"):
+    source = gguf.read_text(errors="replace") if gguf.is_file() else ""
+    if "qwen3vl_merger" not in source or 'if arch == "qwen2vl":' in source:
         bad.append("缺少 Qwen3-VL 投影适配")
     return bad
 

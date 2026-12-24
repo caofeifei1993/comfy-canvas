@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import secrets
+import re
 import sys
 
 from PIL import Image, ImageOps
@@ -10,9 +11,10 @@ from PIL import Image, ImageOps
 import image_api
 from h3 import catalog, diagnostics, downloads
 from h3.paths import MODELS, COMFY
-from h3.validation import require
+from h3.validation import require, digest
 
 SIZES = {
+    "qwen21": ("1024x1024", "1280x768", "768x1280", "768x768"),
     "api": ("1024x1024", "1536x1024", "1024x1536"),
     "zimage": ("1024x1024", "1280x720", "720x1280", "768x768"),
     "checkpoint": ("512x512", "768x512", "512x768", "1024x1024", "1280x720", "720x1280"),
@@ -36,9 +38,35 @@ def inventory():
                 directory=str(MODELS / "checkpoints"), installed=(COMFY / "main.py").is_file())
 
 
-def plan(data, credentials):
+def qwen_plan(data, assets=None):
+    model = data.get("model")
+    require(model in ("qwen21", "qwenpose"), "不支持的 Qwen 任务")
+    require(data.get("size") in SIZES["qwen21"], "无效的 Qwen 图片尺寸")
+    refs = data.get("refs", [])
+    require(type(refs) is list and len(refs) == (2 if model == "qwenpose" else 0),
+            "人物换姿势需要姿势图和人物图各一张，文生图不使用参考图")
+    for k in refs:
+        require(isinstance(k, str) and re.fullmatch("[a-f0-9]{64}", k), "图片编号无效")
+        if assets is not None:
+            p = assets / (k + ".png")
+            require(p.is_file() and not p.is_symlink() and digest(p) == k, "参考图片已变化，请重新选择")
+    require(len(set(refs)) == len(refs), "姿势图和人物图不能相同")
+    prompt, seed = data.get("prompt"), data.get("seed")
+    require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写图片提示词")
+    require(seed is None or type(seed) is int and 0 <= seed < 2**32, "种子范围为 0 到 4294967295")
+    return dict(mode="txt2img", provider=data["provider"], model=model, prompt=prompt.strip(), refs=refs,
+                size=data["size"], seed=secrets.randbits(32) if seed is None else seed)
+
+
+def plan(data, credentials, assets=None):
     require(isinstance(data, dict), "生图参数无效")
     provider, model = data.get("provider"), data.get("model")
+    if provider == "colab" or (provider == "local" and model in ("qwen21", "qwenpose")):
+        job = qwen_plan(data, assets)
+        if provider == "local":
+            require((COMFY / "main.py").is_file(), "请先安装 ComfyUI")
+            catalog.check_files(model)
+        return job, None
     prompt, size = data.get("prompt"), data.get("size")
     require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写 1 到 6000 字图片提示词")
     require(provider in ("api", "local"), "请选择本地模型或 API")
@@ -64,7 +92,41 @@ def plan(data, credentials):
     return job, config
 
 
+def qwen_graph(job):
+    """Qwen-Image 2.1 and VNCCS use pose first, identity second."""
+    width, height = map(int, job["size"].split("x"))
+    pose = job["model"] == "qwenpose"
+    def node(kind, **fields):
+        return dict(class_type=kind, inputs=fields)
+    prompt = job["prompt"]
+    if pose:
+        prompt = ("Replace the pose of <image 2> with the pose of <image 1>. Preserve the identity, face, "
+                  "hair and full outfit of the person in <image 2>. Do not include the mannequin. " + prompt)
+    g = {
+        "1": node("UNETLoader", unet_name="qwen_image_2.1_int8_convrot.safetensors", weight_dtype="default"),
+        "2": node("CLIPLoader", clip_name="qwen3vl_8b_int8_convrot.safetensors", type="qwen_image"),
+        "3": node("VAELoader", vae_name="qwen_image_2.1_vae_bf16.safetensors"),
+        "4": node("TextEncodeQwenImage21", clip=["2",0], prompt=prompt, negative_prompt="",
+                  resolution=0 if pose else width, vae=["3",0]),
+        "6": node("KSampler", model=["9" if pose else "1",0], seed=job["seed"], steps=25 if pose else 40,
+                  cfg=1.0, sampler_name="euler", scheduler="simple", denoise=1.0,
+                  positive=["4",0], negative=["4",1], latent_image=["4",2] if pose or width == height else ["5",0]),
+        "7": node("VAEDecode", samples=["6",0], vae=["3",0]),
+        "8": node("SaveImage", images=["7",0], filename_prefix="frame_image"),
+    }
+    if pose:
+        g["9"] = node("LoraLoaderModelOnly", model=["1",0], lora_name=catalog.POSE_LORA, strength_model=1.0)
+        for i, name in enumerate(("pose.png", "person.png"), 1):
+            g[str(i+9)] = node("LoadImage", image=name)
+            g["4"]["inputs"]["images.image_"+str(i)] = [str(i+9),0]
+    elif width != height:
+        g["5"] = node("EmptyLatentImage", width=width, height=height, batch_size=1)
+    return g
+
+
 def graph(job):
+    if job["model"] in ("qwen21", "qwenpose"):
+        return qwen_graph(job)
     width, height = map(int, job["size"].split("x"))
     turbo = job["model"] == "zimage"
 
@@ -96,7 +158,22 @@ def graph(job):
 
 def run_local(folder, job):
     from h3 import runner
-    if job["model"] == "zimage":
+    if job["model"] in ("qwen21", "qwenpose"):
+        catalog.check_files(job["model"], verify=True)
+        assets = folder.parent.parent / "assets"
+        qwen_plan(job, assets)
+        inputs = folder / ".runtime/handoff/input"
+        inputs.mkdir(parents=True, exist_ok=True)
+        for n, ref in enumerate(job["refs"]):
+            with Image.open(assets / (ref+".png"), formats=["PNG"]) as im:
+                rgb = im.convert("RGB")
+                if n == 0:
+                    size = tuple(map(int, job["size"].split("x")))
+                    rgb = ImageOps.pad(rgb, size, Image.Resampling.LANCZOS, color=rgb.getpixel((0,0)))
+                else:
+                    rgb.thumbnail((1152,1152), Image.Resampling.LANCZOS)
+                rgb.save(inputs / ("person.png" if n else "pose.png"))
+    elif job["model"] == "zimage":
         catalog.check_files("zimage", verify=True)
     else:
         require(job["model"][5:] in checkpoints(), "本地模型已移走，请重新选择")

@@ -10,7 +10,8 @@ import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import options, video
+from . import catalog, options, video
+from .paths import CUDA
 from .validation import check, digest, require
 
 HERE = Path(__file__).resolve().parent
@@ -73,6 +74,15 @@ def configure(sm, method):
     )
 
 
+def finalize_model(sm):
+    """Use native PyTorch SDPA on CUDA, after composing LoRAs and sigma shift."""
+    if CUDA:
+        model = sm.pop("16")["inputs"]["model"]
+        for node in sm.values():
+            if node["inputs"].get("model") == ["16", 0]:
+                node["inputs"]["model"] = model
+
+
 def frames_in_cache(p):
     with p.open("rb") as f:
         n = struct.unpack("<Q", f.read(8))[0]
@@ -113,6 +123,8 @@ def compile_one(data, p, shot, override=None, lora_override=None):
     video.configure(g, work, output)
     enc, sm, au, de = (g[k] for k in STAGES)
     method = method_for(data, shot, override)
+    model = data.get("videoModel", "h3")
+    sm["1"]["inputs"]["unet_name"] = catalog.checkpoint(dict(videoModel=model, method=method))
     configure(sm, method)
     extras = options.effects(data, shot, lora_override)
     locks = options.lock_assets(data, shot, p.parent)
@@ -123,6 +135,7 @@ def compile_one(data, p, shot, override=None, lora_override=None):
             inputs=dict(model=sm["16"]["inputs"]["model"], shift_video=6.0, shift_audio=3.0),
         )
         sm["16"]["inputs"]["model"] = ["17", 0]
+    finalize_model(sm)
     enc["2"]["inputs"]["text"] = options.prompt_for(shot["prompt"], extras, locks)
     enc["4"]["inputs"]["length"] = sm["4"]["inputs"]["length"] = raw
     if text_only:
@@ -134,6 +147,8 @@ def compile_one(data, p, shot, override=None, lora_override=None):
     label = ver if ver.startswith(name + "_") else f"{name}_{ver}"
     if method != "turbo8":
         label += "_" + method
+    if model != "h3":
+        label += "_" + model
     if extras or locks:
         label += "_fx" + fingerprint([extras, locks])[:12]
     prefix = f"{project}_{label}"
@@ -197,6 +212,8 @@ def compile_one(data, p, shot, override=None, lora_override=None):
     video.stamp(manifest, output)
     if text_only:
         manifest["mode"] = "t2va"
+    if model != "h3":
+        manifest["videoModel"] = model
     if extras:
         manifest["loras"] = extras
     if locks:

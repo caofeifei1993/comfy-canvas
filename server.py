@@ -19,6 +19,8 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 import media
+import colab_control
+import gallery
 import image_generation
 import video_models
 import oc_storage
@@ -72,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(raw)
 
-    def file(self, path):
+    def file(self, path, content_type=None):
         size = path.stat().st_size
         start, end = 0, size-1
         requested = self.headers.get("Range")
@@ -93,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(206 if requested else 200)
         if requested:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_header("Content-Type", content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end-start+1))
         self.end_headers()
@@ -143,6 +145,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self):
         path = self.guard()
+        if self.command in ("GET", "HEAD") and path.startswith("/pose3d/"):
+            suffix = path.rsplit(".", 1)[-1]
+            types = {"mjs": "text/javascript", "js": "text/javascript", "json": "application/json",
+                     "gz": "application/octet-stream", "png": "image/png"}
+            require(suffix in types, "无效姿势资源")
+            return self.file(gallery.studio(path.removeprefix("/pose3d/")), types[suffix])
         if self.command in ("GET", "HEAD") and path.startswith("/opencut/"):
             self.editor_page = path in ("/opencut/", "/opencut/index.html")
             return self.file(oc_storage.static(path))
@@ -155,7 +163,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.project_api(projects, path)
         if match := re.fullmatch(f"/p/({ID})(/.*)", path):
             key, path = match.groups()
-        elif path in ("/api/stop", "/api/environment", "/api/models", "/api/models/cancel"):
+        elif path in ("/api/stop", "/api/environment", "/api/models", "/api/models/cancel", "/api/colab",
+                      "/api/colab/account", "/api/colab/manage", "/api/colab/live", "/api/colab/drive"):
             key = projects.default
         elif path == "/api/status" and ORIGINAL not in projects.entries:
             return self.reply(dict(app="framecanvas-h3", jobs=[], error="请刷新画布切换项目"))
@@ -170,7 +179,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/video-models":
                 return self.reply(dict(video_models.inventory(), **engine.scheduler.video_profiles.settings()))
             if path == "/api/images/settings":
-                return self.reply(dict(image_generation.inventory(), api=engine.scheduler.image_credentials.public()))
+                remote = engine.scheduler.remote or {}
+                qwen = dict(models=remote.get("imageModels", []), sizes=image_generation.SIZES["qwen21"],
+                            connected=bool(remote), extra={k: remote.get("extra", {}).get(k)
+                                                          for k in ("qwen21", "qwenpose")})
+                return self.reply(dict(image_generation.inventory(), qwen=qwen,
+                                       api=engine.scheduler.image_credentials.public()))
             if match := re.fullmatch(f"/images/({JOB_PATTERN})[.]png", path):
                 return self.file(engine.image_path(match[1]))
             if match := re.fullmatch(f"/api/frames/({JOB_PATTERN})/([0-9]{{1,3}})[.]png", path):
@@ -188,7 +202,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.file(oc_storage.asset(engine, match[1]))
             if path == "/api/environment":
                 busy = engine.scheduler.busy()
-                return self.reply(dict(diagnostics.inspect(busy=busy), transfer=engine.transfers.status.copy()))
+                return self.reply(dict(diagnostics.inspect(busy=busy), transfer=engine.transfers.status.copy(),
+                                       remote=engine.scheduler.remote, colab=colab_control.panel(engine.scheduler)))
+            if path == "/api/colab/account":
+                return self.reply(colab_control.account())
+            if path == "/api/colab/live":
+                return self.reply(colab_control.live(engine.scheduler))
+            if match := re.fullmatch(r"/api/gallery/([a-z]+)", path):
+                return self.reply({"items": list(gallery.catalog(match[1]).values())})
+            if match := re.fullmatch(rf"/api/gallery/([a-z]+)/({gallery.KEY})/(normal|depth)(/preview)?", path):
+                kind, key, view, preview = match.groups()
+                return self.file(gallery.asset(kind, key, view, thumb=not preview))
             if match := re.fullmatch(f"/api/jobs/({JOB_PATTERN})/resume", path):
                 return self.reply(engine.resume_plan(match[1]).summary())
             if path == "/api/status":
@@ -220,6 +244,9 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/assets/video", "/api/assets/audio"):
                 return self.reply(media.receive(self.rfile, n, path.rsplit("/", 1)[1], engine.assets))
             require(0 <= n <= (25*1024**2 if path == "/api/assets" else 65536), "文件过大，单图上限 25 MB")
+            if path == "/api/gallery/import":
+                require(0 < n <= 2048, "无效的图库请求")
+                return self.reply(gallery.import_images(json.loads(self.rfile.read(n)), engine.assets))
             if path == "/api/video-models":
                 return self.reply(engine.scheduler.video_profiles.configure(json.loads(self.rfile.read(n))))
             if path == "/api/images/settings":
@@ -241,6 +268,17 @@ class Handler(BaseHTTPRequestHandler):
                 index = count - 1 if pick is None else min(pick, count - 1)
                 image = normalize_image(media.decode_frame(source, index), engine.assets, preserve=True)
                 return self.reply(dict(id=image["id"], index=index, count=count))
+            if path == "/api/colab/drive":
+                require(0 < n <= 256, "授权操作无效")
+                return self.reply(colab_control.drive_answer(engine.scheduler, json.loads(self.rfile.read(n))))
+            if path == "/api/colab/manage":
+                require(0 < n <= 512, "无效的 GPU 操作")
+                return self.reply(colab_control.begin(engine.scheduler, json.loads(self.rfile.read(n))), 202)
+            if path == "/api/colab":
+                require(0 < n <= 512, "模型地址过长")
+                data = json.loads(self.rfile.read(n))
+                require(isinstance(data, dict) and set(data) == {"address"}, "请填写模型服务地址")
+                return self.reply(engine.connect(data["address"]))
             if path == "/api/models":
                 data = json.loads(self.rfile.read(n))
                 require(isinstance(data, dict) and set(data) == {"group"}, "仅支持清单中的模型组")
@@ -318,10 +356,29 @@ def serve(port):
                 time.sleep(0.2)
 
 
+def upgrade_idle_canvas(opener, url):
+    """Only upgrade this checkout's old, detached backend on an explicit launcher open."""
+    try:
+        with opener.open(url + "api/environment", timeout=3) as res:
+            info = json.load(res)
+        panel = info["colab"]
+        if (any(g.get("id") == "zimage" for g in info.get("groups", []))
+                or info["models"] != str(ROOT / ".runtime/test-shared/models")
+                or info["remote"] is not None or panel["busy"]
+                or (panel["operation"] or {}).get("running") or info["transfer"]["state"] == "running"):
+            return False
+        # The service checks the global queue again while holding the scheduler lock.
+        request = Request(url+"api/stop", data=b"", headers={"X-Canvas":"1"})
+        with opener.open(request, timeout=5) as res:
+            return json.load(res).get("stopped") is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def launch(port, stop=False, *, open_browser=True):
     url = f"http://127.0.0.1:{port}/"
     opener = build_opener(ProxyHandler({}))
-    agent = LaunchAgent(ROOT, port) if sys.platform == "darwin" else None
+    agent = LaunchAgent(ROOT, port) if sys.platform == "darwin" and not os.getenv("FRAME_STANDALONE") else None
     def online():
         try:
             with opener.open(url+"api/status", timeout=2) as res:
@@ -342,6 +399,13 @@ def launch(port, stop=False, *, open_browser=True):
         except HTTPError as exc:
             raise SystemExit(json.load(exc)["error"])
         return
+    if (open_browser and port == 8798 and os.getenv("FRAME_TEST_UPGRADE") == "1" and online()
+            and upgrade_idle_canvas(opener, url)):
+        for _ in range(50):
+            time.sleep(0.1)
+            if not online():
+                break
+        time.sleep(0.25)
     if not online():
         DATA.mkdir(exist_ok=True)
         proc = None
@@ -372,7 +436,7 @@ def launch(port, stop=False, *, open_browser=True):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=os.getenv("FRAME_CANVAS_PORT", "8796"))
+    parser.add_argument("--port", type=int, default=os.getenv("FRAME_CANVAS_PORT", "8798"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--open", action="store_true")
     mode.add_argument("--background", action="store_true", help="在后台启动画布，不打开浏览器")

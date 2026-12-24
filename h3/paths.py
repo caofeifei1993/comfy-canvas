@@ -8,6 +8,7 @@ ROOT = HERE.parent
 RUNTIME = ROOT / ".runtime"
 NODES = HERE / "nodes"
 PORT = 8197
+CUDA = os.environ.get("FRAME_CUDA") == "1"
 DESKTOP = Path.home() / "ComfyUI-Installs/ComfyUI"
 
 

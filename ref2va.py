@@ -74,9 +74,10 @@ def build(plan, h):
     enc, sm, au, dec = [graphs[stage] for stage in h.STAGES]
     extras = h.options.resolve(plan["effects"])
     h.configure(sm, "pika6")
-    sm["1"]["inputs"]["unet_name"] = MODEL
+    sm["1"]["inputs"]["unet_name"] = catalog.checkpoint(plan)
     sm["2"]["inputs"]["lora_name"] = LORA
     h.options.extra_nodes(sm, extras)
+    h.finalize_model(sm)
     sm["6"]["inputs"]["noise_seed"] = plan["seed"]
     sm["4"]["inputs"]["length"] = length
     dec["4"]["inputs"]["length"] = keep
@@ -132,6 +133,8 @@ def build(plan, h):
                    seed=plan["seed"], references=refs, transfer=transfers, loras=extras,
                    graphs={k:h.fingerprint(v) for k,v in graphs.items()})
     video.stamp(receipt, output)
+    if plan.get("videoModel", "h3") != "h3":
+        receipt["videoModel"] = plan["videoModel"]
     return graphs, receipt
 
 
@@ -154,11 +157,11 @@ def verify_condition(path, refs):
             need(item[field]["__tensor__"] in header, "参考素材缺少编码张量")
 
 
-def check_models(extras):
+def check_models(extras, route="ref2va"):
     effects = [row["id"] for row in extras]
-    catalog.check_files("ref2va", effects, verify=True)
+    catalog.check_files(route, effects, verify=True)
     return {k: (catalog.FILES[k]["size"], catalog.FILES[k]["sha256"])
-            for k in catalog.required("ref2va", effects)}
+            for k in catalog.required(route, effects)}
 
 
 def execute(folder, graphs, receipt, runner):
@@ -166,7 +169,7 @@ def execute(folder, graphs, receipt, runner):
     h = runner.h
     logs = folder/"记录"
     need(not logs.exists(), "任务已开始过，请查看记录，避免重复投递")
-    models = check_models(receipt["loras"])
+    models = check_models(receipt["loras"], catalog.video_route(receipt))
     logs.mkdir()
     runner.record(logs/"版本.json", dict(job=receipt,weights=models))
     for ref in receipt["references"]:

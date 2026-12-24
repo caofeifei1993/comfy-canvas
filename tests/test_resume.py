@@ -178,7 +178,7 @@ class ResumeTests(unittest.TestCase):
         sources = [Path(runner.__file__), resume.NODES / "shot_memory.py", resume.NODES / "conditioning.py",
                    self.root / "comfyui_version.py"]
         version = dict(job=m, weights=weights, source={p.name: digest(p) for p in sources})
-        version["source"]["runner.py"] = "cfd5e46023f0c24bb0f703f1cc00b2f8ec5d08a596e0a6c85faa6f4460a1cea5"
+        version["source"]["runner.py"] = "7c11d222fdec84fe31d170ebf1ecbdc98194514806d06fa101aadf8469911d0c"
         resume.validate_version(version, m)
         changed = dict(m, output_size=[720, 1280])
         with self.assertRaisesRegex(ValueError, "执行环境"):

@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .paths import HERE, ROOT, RUNTIME
+from .paths import CUDA, HERE, ROOT, RUNTIME
 
 REPOS = {
     "Comfy-Org/ComfyUI": "d17e3b67206f516a278a7b4b22bd312cdb0ec2ca",
@@ -25,7 +25,17 @@ def run(*args, **kwargs):
 def patch_gguf(path):
     """Adapt the pinned GGUF loader's vision projection mapping for the H3 Qwen3-VL pair."""
     raw = path.read_text(encoding="utf-8")
-    if "QWEN3VL_VISION_SD_MAP" in raw:
+    branch = 'if arch == "qwen2vl":'
+    both = 'if arch in ("qwen2vl", "qwen3vl"):'
+    if both not in raw and raw.count(branch) != 1:
+        raise ValueError("GGUF 视觉投影入口与适配补丁不同")
+    # H3 is detected via the visual DeepStack weights. The stock loader only
+    # calls the projector for Qwen2-VL, even if the Qwen3-VL map is installed.
+    source = raw.replace(branch, both)
+    if "QWEN3VL_VISION_SD_MAP" in source:
+        if source != raw:
+            compile(source, str(path), "exec")
+            path.write_text(source, encoding="utf-8")
         return
     old = "vsd = sd_map_replace(vsd, CLIP_VISION_SD_MAP)"
     if raw.count(old) != 1:
@@ -38,11 +48,11 @@ def patch_gguf(path):
         "mm.2.": "visual.merger.linear_fc2.",
     }
     for index, layer in enumerate((8, 16, 24)):
-        source = f"v.deepstack.{layer}."
+        prefix = f"v.deepstack.{layer}."
         dest = f"visual.deepstack_merger_list.{index}."
         for suffix in ("fc1.", "fc2."):
-            mapping[source + suffix] = dest + "linear_" + suffix
-        mapping[source] = dest
+            mapping[prefix + suffix] = dest + "linear_" + suffix
+        mapping[prefix] = dest
     mapping.update(
         {
             "v.blk.": "visual.blocks.",
@@ -58,7 +68,7 @@ def patch_gguf(path):
     QWEN3VL_VISION_SD_MAP = {mapping!r}
     projector = get_field(gguf.GGUFReader(target), 'clip.projector_type', str)
     vsd = sd_map_replace(vsd, QWEN3VL_VISION_SD_MAP if projector == 'qwen3vl_merger' else CLIP_VISION_SD_MAP)"""
-    result = raw.replace(old, patch)
+    result = source.replace(old, patch)
     compile(result, str(path), "exec")
     path.write_text(result, encoding="utf-8")
 
@@ -74,6 +84,8 @@ def checkout(repo, revision, dest):
             raise ValueError(f"{dest} 已存在且版本不同。请先备份后移走该目录，再重试。")
         if repo.endswith("GGUF") and "QWEN3VL_VISION_SD_MAP" not in (dest / "loader.py").read_text():
             raise ValueError("已有 GGUF 缺少适配，请移走项目内的 GGUF 目录并重试")
+        if repo.endswith("GGUF"):
+            patch_gguf(dest / "loader.py")
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
@@ -99,6 +111,8 @@ def checkout(repo, revision, dest):
 def provision():
     comfy = RUNTIME / "ComfyUI"
     for repo, rev in REPOS.items():
+        if CUDA and repo not in ("Comfy-Org/ComfyUI", "city96/ComfyUI-GGUF"):
+            continue
         leaf = repo.split("/")[1]
         target = comfy if leaf == "ComfyUI" else comfy / "custom_nodes" / leaf
         checkout(repo, rev, target)

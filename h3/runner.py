@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 
 from . import graphs as h
-from .catalog import check_files
+from .catalog import check_files, video_route
 from .launcher import command, environment
-from .paths import COMFY, NODES, PORT, SHARED
+from .paths import COMFY, CUDA, NODES, PORT, SHARED
 from .validation import digest, require, video_check
 
 
@@ -118,10 +118,15 @@ def submit(folder, stage, g):
                 time.sleep(1)
             else:
                 raise ValueError("服务启动超时")
-            owners = sp.check_output(
-                ["/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{PORT}", "-sTCP:LISTEN"], text=True
-            )
-            require(owners.split() == [str(proc.pid)], "监听进程与新启动服务不一致")
+            if CUDA:
+                import psutil
+                owners = [s.pid for s in psutil.net_connections(kind="tcp4")
+                          if s.laddr.port == PORT and s.status == psutil.CONN_LISTEN]
+            else:
+                owners = [int(pid) for pid in sp.check_output(
+                    ["/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{PORT}", "-sTCP:LISTEN"], text=True
+                ).split()]
+            require(owners == [proc.pid], "监听进程与新启动服务不一致")
             q = api("queue")
             require(not q["queue_running"] and not q["queue_pending"], "独立队列非空")
             available = api("object_info")
@@ -195,12 +200,11 @@ def check_result(step, files, m):
 
 
 def execute(folder, graphs, m):
-    method = m.get("method", "turbo8")
     extra = m.get("loras", [])
     logs = folder / "记录"
     logs.mkdir(exist_ok=True)
     out = folder / ".runtime/out"
-    models = check_files(method, [x["id"] for x in extra], verify=True)
+    models = check_files(video_route(m), [x["id"] for x in extra], verify=True)
     stamp = dict(
         job=m,
         weights={p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in models},

@@ -24,6 +24,9 @@ ROUTES = {
 }
 
 
+ROUTES.update({key: catalog.LABELS[key] for key in catalog.VIDEO_ROUTES if key.startswith("sulphur3")})
+
+
 def local_models():
     result = []
     for route, label in ROUTES.items():

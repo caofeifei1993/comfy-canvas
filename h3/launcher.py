@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from .paths import COMFY, MODELS, NODES, PORT, SHARED
+from .paths import COMFY, CUDA, MODELS, NODES, PORT, SHARED
 
 
 def command(folder):
@@ -30,14 +30,12 @@ def command(folder):
         "--offline",
         "--disable-auto-launch",
         "--use-pytorch-cross-attention",
-        "--disable-pinned-memory",
+        *([] if CUDA else ["--disable-pinned-memory"]),
         "--disable-all-custom-nodes",
         "--whitelist-custom-nodes",
         "conditioning.py",
-        "shot_memory.py",
         "ComfyUI-GGUF",
-        "ComfyUI-AppleSilicon-FP8",
-        "ComfyUI-SolAttn-MPS",
+        *([] if CUDA else ["shot_memory.py", "ComfyUI-AppleSilicon-FP8", "ComfyUI-SolAttn-MPS"]),
         "--input-directory",
         str(files / "input"),
         "--output-directory",
@@ -54,6 +52,8 @@ def command(folder):
 def environment(sample=False):
     import os
 
+    if CUDA:
+        return {**os.environ, "FRAME_LOCAL_SAMPLE": "0"}
     return {
         **os.environ,
         "PYTORCH_MPS_HIGH_WATERMARK_RATIO": "1.1",

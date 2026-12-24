@@ -46,9 +46,9 @@ def check_outputs(step, files, manifest):
 def validate_version(version, manifest):
     require(version["job"] == manifest, "中间文件的版本与原任务不符")
     effects = [item["id"] for item in manifest.get("loras", [])]
-    route = "ref2va" if manifest.get("mode") == "ref2va" else manifest.get("method", "turbo8")
+    route = catalog.video_route(manifest)
     names = catalog.required(route, effects)
-    if route == "ref2va":
+    if manifest.get("mode") == "ref2va":
         expected = {n: [catalog.FILES[n]["size"], catalog.FILES[n]["sha256"]] for n in names}
     else:
         files = [catalog.model_path(n) for n in names]
@@ -56,13 +56,15 @@ def validate_version(version, manifest):
         sources = (Path(runner.__file__), NODES / "shot_memory.py", NODES / "conditioning.py",
                    COMFY / "comfyui_version.py")
         current = {p.name: digest(p) for p in sources}
-        # Only the decoded-size check changed between these exact runner versions.
-        # Old 864×480 packages still pass the same graph, weights and cache checks.
-        old = "cfd5e46023f0c24bb0f703f1cc00b2f8ec5d08a596e0a6c85faa6f4460a1cea5"
-        new = "20dedee2a36c9e1e29010d054695107011d870cc3c0d135eff9c85917367e875"
-        if ("output_size" not in manifest and current["runner.py"] == new
-                and version["source"].get("runner.py") == old):
-            current["runner.py"] = old
+        # Legacy H3 runners predate checkpoint selection and, for the oldest
+        # version, variable sizes. Never apply this exception to Sulphur jobs.
+        old = "7c11d222fdec84fe31d170ebf1ecbdc98194514806d06fa101aadf8469911d0c"
+        sized = "c9103fbdff80a8d7d0846fa4a36d7393ebf03ab0a4f46b84731cdadae5500443"
+        new = "1b9e87ead9203322a1b038d1154a0240f1e4e8fa0960479edb66bb5b53bf41a7"
+        previous = version["source"].get("runner.py")
+        if (current["runner.py"] == new and manifest.get("videoModel", "h3") == "h3"
+                and (previous == sized or (previous == old and "output_size" not in manifest))):
+            current["runner.py"] = previous
         require(version["source"] == current, "执行环境已变化，无法沿用旧缓存")
     require(version["weights"] == expected, "模型版本不匹配或缺少校验信息，无法沿用旧缓存")
 
@@ -76,8 +78,11 @@ def package_graphs(folder, job):
     require(re.fullmatch(r"[0-9a-f]{32}", key), "原任务编号无效")
     size = job.get("size", video.DEFAULT)
     work, output = video.dimensions(size)
+    require(plan.get("videoModel", "h3") == job.get("videoModel", "h3"), "视频模型与原任务不一致")
     if job["mode"] == "ref2va":
         expected = dict(id=key, **{k: job[k] for k in REF_FIELDS})
+        if "videoModel" in job:
+            expected["videoModel"] = job["videoModel"]
         if size != video.DEFAULT:
             expected["size"] = size
         require(plan == expected, "镜头表与原任务不一致")
@@ -210,7 +215,7 @@ class Recovery:
         require(self.completed and self.completed == self.job["resumeStages"], "缓存状态变化，已取消续跑")
         require(self.job.get("resumeFrom") and private_io(self.package).is_dir(), "仅允许执行新的续跑副本")
         manifest = self.manifest
-        catalog.check_files("ref2va" if manifest.get("mode") == "ref2va" else manifest.get("method", "turbo8"),
+        catalog.check_files(catalog.video_route(manifest),
                             [item["id"] for item in manifest.get("loras", [])], verify=True)
         for ref in manifest["references"]:
             runner.install_file(self.package / "input" / ref["input"],

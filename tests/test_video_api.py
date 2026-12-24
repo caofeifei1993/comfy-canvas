@@ -79,6 +79,14 @@ class VideoTests(unittest.TestCase):
             self.engine.add(params)
         self.assertEqual(len(self.profiles.choices()), 1)
 
+    def test_api_bypasses_colab(self):
+        self.scheduler.remote = {"videoModels": ["h3"]}
+        with patch("engine.colab_link.check_ready", side_effect=AssertionError("No Colab calls")):
+            job = self.engine.add(self.params())
+        self.assertNotIn("backend", job)
+        self.assertIn(job["id"], self.engine.video_requests)
+        self.engine.cancel(job["id"])
+
     def test_queue_cancel_and_restart(self):
         params = self.params()
         first, second = self.engine.add_many([dict(params, shotId="a"), dict(params, shotId="b")])

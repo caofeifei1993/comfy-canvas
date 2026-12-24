@@ -78,6 +78,7 @@ export function jobInput(s, material) {
     prompt,
     duration,
     size: s.size || defaultVideoSize,
+    ...(!s.videoApi && s.videoModel && s.videoModel !== 'h3' ? {videoModel: isRef(s) ? 'sulphur3' : s.videoModel} : {}),
     ...(s.videoApi ? {} : { method }),
     seed,
     effects,
@@ -166,7 +167,7 @@ export function updateGenerator(s, gen, material) {
   gen.querySelector('.source-chip').hidden = isText(s);
   for (const el of gen.querySelectorAll('.modes button'))
     el.setAttribute('aria-pressed', el.dataset.do === (s.mode || 'fl2va'));
-  gen.querySelector('.tag').textContent = s.videoApi ? '视频 API' : ref ? 'Pika 6 步' : 'MiniMax H3';
+  gen.querySelector('.tag').textContent = s.videoApi ? '视频 API' : s.videoModel && s.videoModel !== 'h3' ? 'Sulphur-3' : ref ? 'Pika 6 步' : 'MiniMax H3';
   const field = gen.querySelector('textarea');
   field.placeholder = isText(s) ? '直接描述主体、场景、动作和镜头运动，无需上传素材。' : ref
     ? '描述想要的动作、运镜和声音。可以点击下方标签指定素材用途。'

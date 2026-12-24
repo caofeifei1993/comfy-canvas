@@ -1,11 +1,13 @@
-import { $, api, dialog, esc, icon, message, openStatus } from './ui.js';
+import { $, api, dialog, esc, icon, message, openStatus, projectUrl } from './ui.js';
+import { openGallery } from './gallery.js';
+import { openPoseStudio } from './pose-studio.js';
 
 const endpoint = '/api/images';
 let draft = {};
 
-export async function imageDialog(onQueued, previous) {
+export async function imageDialog(onQueued, previous, materials = []) {
   const modal = $('#modal');
-  dialog('生成图片', '<div id="image-loading" class="detail">正在检查本地模型…</div>');
+  dialog('生成图片', '<div id="image-loading" class="detail">正在读取可用模型…</div>');
   const loading = $('#image-loading');
   let info;
   try {
@@ -16,14 +18,40 @@ export async function imageDialog(onQueued, previous) {
   }
   if (!modal.open || !loading.isConnected) return;
   const initial = previous || draft;
+  const cloud = info.qwen || {models: [], sizes: ['1024x1024']};
+  const refs = initial.model === 'qwenpose' ? [...(initial.refs || [])] : [];
+  const available = materials.filter(id => /^[a-f0-9]{64}$/.test(id));
   const form = document.createElement('form');
   form.id = 'image-form';
   form.autocomplete = 'off';
   form.innerHTML = `
     <div class="img-tabs">
+      <button type="button" data-provider="colab">Qwen 2.1</button>
       <button type="button" data-provider="local">${icon('Aperture')}本地 ComfyUI</button>
       <button type="button" data-provider="api">${icon('CloudCheck')}图片 API</button>
     </div>
+    <section data-pane="colab" hidden>
+      <label class="field">Colab · Qwen-Image 2.1
+        <select name="qwen"><option value="qwen21">文生图</option><option value="qwenpose">人物换姿势</option></select>
+      </label>
+      <div class="qw-pair" hidden>
+        ${['目标姿势', '人物原图'].map((label,i) => `
+          <div class="qw-slot" data-index="${i}">
+            <b>${label}</b>
+            <button type="button" data-file aria-label="上传${label}"><img hidden alt="${label}"><span>＋ 点击或拖入图片</span></button>
+            <input hidden type="file" accept="image/png,image/jpeg,image/webp">
+            <div class="qw-actions">
+              ${!i ? '<button type="button" data-studio>3D 姿势</button>' : ''}
+              <button type="button" data-gallery>图库</button>
+              <button type="button" data-remove hidden>清除</button>
+            </div>
+            <div class="qw-board" ${available.length ? '' : 'hidden'}>${available.map((id,n) =>
+              '<button type="button" data-board="' + id + '" title="画布素材 ' + (n+1) + '"><img loading="lazy" src="' +
+                projectUrl('/assets/' + id + '.png') + '" alt="画布素材 ' + (n+1) + '"></button>').join('')}</div>
+          </div>`).join('')}
+      </div>
+      <p class="detail" data-cloud-info></p>
+    </section>
     <label class="field">图片提示词
       <textarea name="prompt" rows="4" maxlength="6000" required placeholder="例如，清晨的湖面，薄雾穿过松林，逆光，广角构图"></textarea>
     </label>
@@ -66,12 +94,15 @@ export async function imageDialog(onQueued, previous) {
     <button type="submit" class="primary">${icon('Sparkles')}开始生成</button>`;
   loading.replaceWith(form);
   const get = (s) => form.querySelector(s);
-  const { prompt, checkpoint, baseURL, model, token, remember, size, seed } = form.elements;
+  const { prompt, checkpoint, baseURL, model, token, remember, size, seed, qwen } = form.elements;
+  const example = prompt.placeholder;
+  qwen.value = initial.model === 'qwenpose' ? 'qwenpose' : 'qwen21';
   const notice = get('[data-error]');
   const submit = get('[type=submit]');
   const settings = get('.img-api');
   let prefs = info.api;
-  let provider = initial.provider || (prefs.configured && !info.local.some((m) => m.ready) ? 'api' : 'local');
+  let provider = initial.provider || (cloud.models.includes('qwen21') ? 'colab' :
+    prefs.configured && !info.local.some((m) => m.ready) ? 'api' : 'local');
   const current = () => info.local.find((item) => item.id === checkpoint.value);
   checkpoint.value = (info.local.find((m) => m.id === initial.model) || info.local.find((m) => m.ready) || info.local[0]).id;
   prompt.value = initial.prompt || '';
@@ -81,6 +112,22 @@ export async function imageDialog(onQueued, previous) {
     notice.hidden = !text;
   };
   function update() {
+    const pose = provider === 'colab' && qwen.value === 'qwenpose';
+    get('.qw-pair').hidden = !pose;
+    prompt.required = !pose;
+    prompt.placeholder = pose ? '可选，补充背景或画风。默认保留人物、发型与服装。' : example;
+    if (provider === 'colab') {
+      const ready = cloud.models.includes(qwen.value);
+      const bytes = cloud.extra?.[qwen.value];
+      const repeat = pose && refs[0] && refs[0] === refs[1];
+      submit.disabled = !ready || (pose && (!refs[0] || !refs[1] || !!repeat));
+      get('[data-cloud-info]').textContent = !ready ? (cloud.connected
+        ? '当前服务未启用 Qwen，请用新版画布部署。' : '请先在 Colab 面板连接模型服务。部署时可选择「按需加载」。')
+        : repeat ? '请选择不同的姿势图和人物图。' :
+          (bytes ? '首次提交将加载约 ' + (bytes / 2 ** 30).toFixed(2) + ' GiB。' : '模型文件已就绪。') +
+          (pose ? '提交后会把这两张图和提示词发送到 Colab。' : '仅将提示词和生图参数发送到 Colab。');
+      return;
+    }
     const local = provider === 'local';
     let host = '';
     try { host = new URL(baseURL.value).host; } catch {}
@@ -101,8 +148,8 @@ export async function imageDialog(onQueued, previous) {
       pane.hidden = pane.dataset.pane !== provider;
       for (const field of pane.querySelectorAll('input,select')) field.disabled = pane.hidden;
     }
-    seed.disabled = get('[data-seed]').hidden = provider !== 'local';
-    const sizes = provider === 'local' ? current().sizes : info.apiSizes;
+    seed.disabled = get('[data-seed]').hidden = provider === 'api';
+    const sizes = provider === 'local' ? current().sizes : provider === 'colab' ? cloud.sizes : info.apiSizes;
     size.innerHTML = sizes.map((value) => {
       const [w, h] = value.split('x').map(Number);
       return `<option value="${value}">${w === h ? '方形' : w > h ? '横图' : '竖图'} · ${w} × ${h}</option>`;
@@ -143,10 +190,47 @@ export async function imageDialog(onQueued, previous) {
     message(action === 'clear' ? '已清除图片 API 配置' : '图片 API 配置已就绪，尚未调用服务');
   });
   for (const btn of form.querySelectorAll('[data-provider]')) btn.onclick = () => select(btn.dataset.provider);
+  for (const slot of form.querySelectorAll('.qw-slot')) {
+    const i = Number(slot.dataset.index);
+    const at = s => slot.querySelector(s);
+    const file = at('input');
+    const pick = id => {
+      refs[i] = id;
+      const img = at('[data-file] img');
+      img.hidden = at('[data-remove]').hidden = !id;
+      at('[data-file] span').hidden = !!id;
+      if (id) img.src = projectUrl('/assets/' + id + '.png');
+      else img.removeAttribute('src');
+      report();
+      update();
+    };
+    const upload = f => f && perform(async () => {
+      if (f.size > 25 * 1024 ** 2) throw Error('单张图片不能超过 25 MB');
+      pick((await api('/api/assets', f)).id);
+    });
+    at('[data-file]').onclick = () => file.click();
+    file.onchange = () => { upload(file.files[0]); file.value = ''; };
+    slot.ondragover = e => e.preventDefault();
+    slot.ondrop = e => { e.preventDefault(); e.stopPropagation(); upload(e.dataTransfer.files[0]); };
+    at('[data-remove]').onclick = () => pick(null);
+    if (!i) at('[data-studio]').onclick = () => openPoseStudio(pick, size.value);
+    at('[data-gallery]').onclick = () => openGallery({ name: i ? '人物原图' : '目标姿势',
+      single: i ? 'portrait' : 'pose', apply: ids => pick(ids[0]) });
+    for (const btn of slot.querySelectorAll('[data-board]')) btn.onclick = () => pick(btn.dataset.board);
+    pick(refs[i]);
+  }
+  qwen.onchange = () => {
+    if (qwen.value === 'qwenpose' && !refs[0] && !refs[1]) size.value = '768x1280';
+    report();
+    update();
+  };
   get('[data-pane=api]').oninput = update;
   checkpoint.onchange = () => select('local', '');
-  const values = () => ({ provider, prompt: prompt.value.trim(), size: size.value,
+  const values = () => ({ provider, prompt: prompt.value.trim() ||
+      (provider === 'colab' && qwen.value === 'qwenpose' ? '保留人物身份、发型与完整服饰，只改变姿势。' : ''), size: size.value,
     ...(provider === 'api' ? { url: prefs.url, model: prefs.model }
+      : provider === 'colab' ? {model: qwen.value, refs: qwen.value === 'qwenpose' ? refs.slice() : [],
+          seed: seed.value ? Number(seed.value) : null}
       : { model: checkpoint.value, seed: seed.value ? Number(seed.value) : null }) });
   get('[data-download]').onclick = () => {
     draft = values();

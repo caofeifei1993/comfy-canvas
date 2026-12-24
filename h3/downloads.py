@@ -45,7 +45,7 @@ def check_cancel(cancel):
         raise InterruptedError("下载已停止，再次选择同一组可继续")
 
 
-def receive(url, part, size, report, cancel):
+def receive(url, part, size, report, cancel, *, digest=None):
     offset = part.stat().st_size if part.exists() else 0
     if offset == size:
         return
@@ -77,6 +77,8 @@ def receive(url, part, size, report, cancel):
                 if offset + len(block) > size:
                     raise ValueError("下载内容超过声明大小")
                 out.write(block)
+                if digest is not None:
+                    digest.update(block)
                 offset += len(block)
                 report(offset)
     if offset != size:

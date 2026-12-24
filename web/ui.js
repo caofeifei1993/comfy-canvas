@@ -1,3 +1,4 @@
+import { colabPanel, transferSummary } from './colab.js';
 export const $ = (selector) => document.querySelector(selector);
 export const esc = (value) =>
   String(value).replace(
@@ -8,6 +9,12 @@ export const icon = (name) =>
   '<svg class="icon" aria-hidden="true"><use href="/icons.svg#' + name + '"></use></svg>';
 export const methodName = (key) =>
   ({ turbo8: 'Turbo 8 步', pika6: 'Pika 6 步', turbo4: 'Turbo 4 步（试用）' })[key];
+export const modelName = (shot) => {
+  if (shot.videoApi || shot.provider === 'api') return '视频 API';
+  if (!shot.videoModel || shot.videoModel === 'h3') return 'MiniMax H3';
+  if (shot.mode === 'ref2va') return 'Sulphur-3 Ref2VA（试验）';
+  return shot.videoModel === 'sulphur3-bf16' ? 'Sulphur-3 BF16' : 'Sulphur-3 W4A8';
+};
 const fx = { paint: '绘本', cel: '赛璐珞', anime: '动画微动', camera: '运镜', grade: '电影调色' };
 const modal = $('#modal'),
   body = $('#body');
@@ -243,7 +250,7 @@ export function openSettings(s, onSave) {
             '</label>',
         )
         .join('') +
-      '</div><p class="detail">本机 MiniMax H3 · 原片 ' + resolution(null, s.size) + ' · 24 fps<br>自动合成原声。绘本和赛璐珞只能选一种。</p>' +
+      '</div><p class="detail">' + modelName(s) + ' · 原片 ' + resolution(null, s.size) + ' · 24 fps<br>自动合成原声。绘本和赛璐珞只能选一种。</p>' +
       '<button class="primary">保存参数</button></form>',
   );
   body.querySelector('form').onchange = (e) => {
@@ -320,7 +327,7 @@ export function openStatus(initialGroup) {
     const needsInstall = issues.some((item) => /缺少|未找到 ComfyUI|超分缺少/.test(item));
     const notice = issues.length
       ? '<div class="setup-notice">' + (needsInstall
-        ? '<b>请双击项目里的「安装环境.command」</b><br>完成后先停止画布，再重新启动。可提前选择要下载的模型。'
+        ? '<b>仅在本机推理时需要安装本机依赖和模型</b><br>使用 Colab 可直接在顶部连接。使用本机请双击「安装环境.command」并重启画布。'
         : esc(issues[0])) + (needsInstall || issues.length > 1
           ? '<details><summary>检测详情 · ' + issues.length + ' 项</summary><ul>' +
             issues.map((item) => '<li>' + esc(item) + '</li>').join('') + '</ul></details>' : '') + '</div>'
@@ -339,15 +346,21 @@ export function openStatus(initialGroup) {
       (g.missing.length ? '<button data-group="' + esc(g.id) + '"' + (running ? ' disabled' : '') + '>下载</button>'
                         : '<span class="complete">已安装</span>') + '</div>'
     ).join('');
-    root.innerHTML =
+    const remote = info.remote;
+    root.innerHTML = '<section class="colab-panel"></section>' + (info.colab.operation?.running ? '' : remote ? progress :
       '<div class="row"><b>' + esc(machine) + '</b><div class="spacer"></div>' +
       '<button data-refresh' + (running ? ' disabled' : '') + '>重新检测</button></div>' +
       '<p class="detail">Python ' + esc(info.python) + ' · 可用空间 ' + info.free + ' GiB</p>' +
       notice + details + progress + '<h3>选择模型</h3><p class="detail">按需选择一组即可。共用文件只下载一次，预留 9 GiB 工作空间。</p>' +
-      rows;
-    root.querySelector('.paths').open = !!pathsOpen;
+      rows);
+    colabPanel(root.querySelector('.colab-panel'), info, { api, esc, icon, message, visible, refresh });
+    if (info.colab.operation?.running) {
+      timeout = setTimeout(refresh, 2500);
+      return;
+    }
+    if (!remote) root.querySelector('.paths').open = !!pathsOpen;
     if (infoOpen && root.querySelector('.setup-notice details')) root.querySelector('.setup-notice details').open = true;
-    root.querySelector('[data-refresh]').onclick = refresh;
+    if (!remote) root.querySelector('[data-refresh]').onclick = refresh;
     for (const button of root.querySelectorAll('[data-group]')) {
       button.onclick = () => confirmation(info.groups.find((g) => g.id === button.dataset.group));
     }
@@ -394,6 +407,7 @@ export function openStatus(initialGroup) {
 export function openHelp() {
   dialog(
     '使用画布',
+    '<p class="detail">点击素材节点的「图库」，可混选角色卡、人像、服装和姿势。未连接素材时，入口在镜头的「连接素材」旁。导入后关联镜头使用全能参考，最多 3 张图，上一幕取帧占一个位置。选图不会自动生成。</p>' +
     '<p class="detail">点「生成图片」选择本地模型或配置图片 API。完成后在「生成记录」点「用作素材」，可以放到画布或直接连接镜头。</p>' +
     '<p class="detail">镜头顶部可切换文生视频、图生视频和全能参考。文生视频只使用提示词和生成参数，会隐藏当前镜头的素材和取帧连线。切回原模式可以继续使用素材。</p>' +
     '<p class="detail">点左上角「项目」可以新建、切换、复制或删除项目。点项目名可重命名。每个项目独立保存画布、剪辑、素材和生成记录，删除后可在回收站恢复。</p>' +
@@ -431,6 +445,8 @@ export function openHelp() {
 }
 
 export const stages = {
+  upload: '上传到 Colab',
+  receive: '取回成片',
   api_submit: '提交视频 API',
   api_queued: '服务商排队中',
   api_running: '服务商生成中',
@@ -453,7 +469,7 @@ export function askResume(j, plan, action) {
   dialog(
     '继续生成？',
     '<form><p class="detail">' +
-      (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') + esc(methodName(j.method)) +
+      modelName(j) + ' · ' + (j.mode === 'ref2va' && !j.videoModel ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') + esc(methodName(j.method)) +
       ' · ' + resolution(null, j.size) + ' · ' + esc(j.duration) + ' 秒 · 种子 ' + esc(j.seed) + '</p>' +
       '<div class="resume-plan"><b>将跳过</b><span>' + esc(skipped || '无可用缓存，将从头生成') + '</span>' +
       '<b>待执行</b><span>' + esc(pending.map((s) => stages[s]).join(' → ')) + '</span></div>' +
@@ -465,6 +481,9 @@ export function askResume(j, plan, action) {
   confirmForm(action);
 }
 export function label(j) {
+  if (j.state === 'running' && j.stage === 'weights') return '按需准备模型';
+  if (j.mode === 'txt2img' && j.provider === 'colab' && j.state === 'running')
+    return j.stage === 'upload' ? '上传图片参数和参考图' : j.stage === 'receive' ? '取回图片' : 'Colab · Qwen 生图中';
   if (j.mode === 'txt2img' && j.state === 'running') return j.provider === 'api' ? '等待图片 API 返回' : '本地生图中';
   if ((j.sourceJob || j.sourceAsset) && j.upscaleError) return '超分未完成';
   if (j.assetKind === 'image' && j.state === 'running') return '图片超分中';
@@ -485,6 +504,8 @@ export function label(j) {
   }[j.state];
 }
 export function progress(j) {
+  if (j.state === 'running' && j.stage === 'weights')
+    return '<div class="progress"><strong>按需准备模型</strong>' + transferSummary(j.modelProgress, esc) + '</div>';
   const seconds = Math.max(0, Math.round(Date.now() / 1000 - j.started));
   const elapsed = Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
   const index = ['encode', 'sample', 'audio', 'decode', 'mux', 'upscale'].indexOf(j.stage);
@@ -569,7 +590,7 @@ export function jobControls(j, onCanvas = false) {
       (j.state === 'done' ? `<a class="action" download href="${path}">${icon('Download')}${image ? '原图' : '原片'}</a>` : '');
   }
   return (
-    (j.state === 'failed' && !j.sourceJob && j.provider !== 'api' ? act(j, 'resume', '继续生成') : '') +
+    (j.state === 'failed' && !j.sourceJob && j.backend !== 'colab' && j.provider !== 'api' ? act(j, 'resume', '继续生成') : '') +
     act(j, 'reveal', icon('FolderOpen') + '目录') +
     (j.state === 'done'
       ? act(j, 'upscale', onCanvas ? '直接超分' : '超分') +
@@ -585,6 +606,9 @@ export function jobControls(j, onCanvas = false) {
   );
 }
 export function pictureDetails(j) {
+  if (j.provider === 'colab')
+    return 'Colab · Qwen-Image 2.1 · ' + (j.model === 'qwenpose' ? '人物换姿势' : '文生图') +
+      ' · ' + j.size.replace('x', ' × ') + ' · 种子 ' + j.seed;
   const model = j.model === 'zimage' ? 'Z-Image Turbo' : j.model.replace(/^ckpt:/, '');
   return (j.provider === 'api' ? 'API · ' : '本地 · ') + model + ' · ' + j.size.replace('x', ' × ') +
     (j.seed == null ? '' : ' · 种子 ' + j.seed);
@@ -594,6 +618,7 @@ function pictureRow(j) {
   const ready = j.state === 'done';
   const active = ['queued', 'running', 'stopping'].includes(j.state);
   return (ready ? `<div class="preview"><img class="sr-image" loading="lazy" src="${src}" alt="生成图片" /></div>` : '') +
+    (j.stage === 'weights' && j.state === 'running' ? progress(j) : '') +
     '<p>' + esc(j.prompt) + '</p><p class="detail">' + esc(pictureDetails(j)) + '</p>' +
     (j.error ? '<p class="danger">' + esc(j.error) + '</p>' : '') +
     '<div class="row image-actions">' +
@@ -625,7 +650,7 @@ export function historyRow(j) {
     '<p>' +
     esc(j.prompt) +
     '</p><p class="detail">' +
-    (j.sourceAsset ? esc(assetDetails(j)) : (j.mode === 'ref2va' ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') +
+    (j.sourceAsset ? esc(assetDetails(j)) : modelName(j) + ' · ' + (j.mode === 'ref2va' && !j.videoModel ? 'Ref2VA · ' : j.mode === 't2va' ? '文生视频 · ' : '') +
       esc(j.model || methodName(j.method)) + ' · ' + resolution(j.sourceJob ? j.upscale : null, j.size) +
       ' · ' + esc(j.duration) + ' 秒' + (j.seed == null ? '' : ' · 种子 ' + esc(j.seed))) +
     '</p>' +

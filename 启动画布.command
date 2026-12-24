@@ -3,6 +3,7 @@ set -eu
 # Allow the launcher to finish if its Terminal window is closed during startup.
 trap '' HUP
 cd "${0:A:h}"
+export FRAME_STANDALONE=1
 source ./bootstrap.zsh
 mode=--open
 case "${1:-}" in

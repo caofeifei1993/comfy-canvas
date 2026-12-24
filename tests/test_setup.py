@@ -84,12 +84,17 @@ class Setup(unittest.TestCase):
 
     def test_gguf_patch(self):
         path = self.root / "loader.py"
-        path.write_text("def example():\n    vsd = sd_map_replace(vsd, CLIP_VISION_SD_MAP)\n")
+        path.write_text('def example(arch):\n    if arch == "qwen2vl":\n        vsd = gguf_mmproj_loader(path)\n'
+                        '    vsd = sd_map_replace(vsd, CLIP_VISION_SD_MAP)\n')
         install.patch_gguf(path)
         result = path.read_text()
         install.patch_gguf(path)
         self.assertEqual(result, path.read_text())
         self.assertIn("qwen3vl_merger", result)
+        self.assertIn('if arch in ("qwen2vl", "qwen3vl"):', result)
+        path.write_text(result.replace('arch in ("qwen2vl", "qwen3vl")', 'arch == "qwen2vl"'))
+        install.patch_gguf(path)
+        self.assertEqual(result, path.read_text())
         path.write_text("unknown = True")
         with self.assertRaises(ValueError):
             install.patch_gguf(path)

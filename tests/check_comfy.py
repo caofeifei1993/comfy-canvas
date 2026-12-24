@@ -9,7 +9,10 @@ from urllib.request import build_opener, ProxyHandler
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from h3.graphs import BASE as graphs
+from h3.graphs import BASE, finalize_model
+from copy import deepcopy
+graphs = deepcopy(BASE)
+finalize_model(graphs["sample"])
 from h3.launcher import command, environment, COMFY
 
 expected = {n["class_type"] for g in graphs.values() for n in g.values()}
@@ -39,6 +42,8 @@ with tempfile.TemporaryDirectory() as tmp:
             info = get("object_info")
             missing = expected - info.keys()
             print(stats["system"]["comfyui_version"],"已注册",len(info),"核对",len(expected),"缺少",sorted(missing))
+            if missing:
+                print(log.read_text(errors="replace")[-2200:])
             assert not missing
             q = get("queue")
             assert not q["queue_running"] and not q["queue_pending"]

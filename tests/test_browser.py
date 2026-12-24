@@ -38,6 +38,12 @@ if __name__ == "__main__":
 
         patch("h3.catalog.MODELS", Path(tmp)/"empty").start()
         patch("h3.downloads.download", simulated_download).start()
+        import time
+        address = "colab://" + "a"*24 + "/h3"
+        patch("colab_control.lease",return_value=None).start()
+        patch("colab_control.account",return_value=dict(balance=30, hourly=0, instances=[])).start()
+        patch("colab_link.Transport.check", return_value=dict(
+            address=address, gpu="Test GPU", groups=["turbo8","ref2va"], expires=time.time()+300)).start()
         patch("engine.preflight").start()
         patch("ref2va.missing_weights",return_value=[]).start()
         video,audio=sample_media(Path(tmp))

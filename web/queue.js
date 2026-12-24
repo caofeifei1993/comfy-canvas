@@ -1,4 +1,4 @@
-import { $, api, ask, assetDetails, esc, icon, label, message, methodName, pictureDetails, resolution } from './ui.js';
+import { $, api, ask, assetDetails, esc, icon, label, message, methodName, modelName, pictureDetails, resolution } from './ui.js';
 
 const endpoint = '/api/projects/queue';
 const clock = (started) => {
@@ -16,7 +16,7 @@ function row(job, index, length) {
   const shot = job.index ? '镜头 ' + String(job.index).padStart(2, '0') : job.id.slice(0, 8);
   const picture = job.mode === 'txt2img';
   const kind = picture ? '生图 · ' + pictureDetails(job) : job.sourceAsset ? assetDetails(job) : job.sourceJob ? '超分 · ' + resolution(job.upscale, job.size)
-    : (job.resumeFrom ? '续跑 · ' : '') + (job.mode === 'ref2va' ? 'Ref2VA · ' : job.mode === 't2va' ? '文生视频 · ' : '') +
+    : (job.resumeFrom ? '续跑 · ' : '') + modelName(job) + ' · ' + (job.mode === 'ref2va' && !job.videoModel ? 'Ref2VA · ' : job.mode === 't2va' ? '文生视频 · ' : '') +
       (job.model || methodName(job.method)) + ' · ' + resolution(null, job.size) + (job.upscale ? ' → ' + resolution(job.upscale, job.size) : '');
   const controls = waiting
     ? control('first', '置顶', '置顶', !index) +
