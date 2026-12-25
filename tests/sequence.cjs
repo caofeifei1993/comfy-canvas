@@ -67,6 +67,16 @@ const key = 'frame-h3-canvas-v2';
   try {
     await page.goto(url);
     await $('#new').click();
+    await shot(1).locator('[data-do=t2va]').click();
+    await shot(1).locator('[data-do=previous-frame]').click();
+    const draft = await state();
+    assert.equal(draft.shots[1].mode, 'fl2va');
+    assert.equal(draft.shots[1].frameLink.source, draft.shots[0].id);
+    assert.equal(draft.shots[1].frameLink.pick, null);
+    assert.ok(await shot(1).locator('[data-do=generate]').isDisabled());
+    assert.equal(await $('.frame-edge').count(), 1);
+    await shot(1).locator('[data-do=unlink-frame]').click();
+    assert.equal((await frame(1)), undefined);
     await page.evaluate(
       ({ key, asset }) => {
         const b = JSON.parse(localStorage.getItem(key));
@@ -91,6 +101,7 @@ const key = 'frame-h3-canvas-v2';
     await capture('sequence');
     await shot(1).locator('[data-do=ref2va]').click();
     assert.deepEqual((await picks())[1].refs, [asset, tail]);
+    assert.equal((await picks())[1].startFrame, tail);
     await shot(1).locator('[data-do=pick-frame]').click();
     await $('.frame-picker [data-prev]').click();
     await $('.frame-picker .primary:enabled').waitFor();

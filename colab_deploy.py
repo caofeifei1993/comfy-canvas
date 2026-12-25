@@ -21,7 +21,7 @@ LEASE = RUNTIME / "colab-session.json"
 # Protocol 1 requires a numeric expiry even when both release timers have been removed.
 MANUAL_EXPIRY = (1 << 53) - 1
 CLI = [sys.executable, "-m", "colab_cli.cli"]
-SOURCES = ["engine.py", "ltx_video.py", "fl2va.py", "ref2va.py", "media.py", "upscale.py", "resume.py",
+SOURCES = ["engine.py", "talk_video.py", "ltx_video.py", "fl2va.py", "ref2va.py", "media.py", "upscale.py", "resume.py",
            "image_api.py", "image_generation.py", "video_api.py", "video_models.py",
            "colab_link.py", "colab_worker.py", "colab_setup.py", "manage.py", "requirements.txt", "tests/check_comfy.py"]
 

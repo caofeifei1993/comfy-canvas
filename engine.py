@@ -84,7 +84,7 @@ def normalize_image(data, assets, preserve=False):
     return {"id": key, "cropped": cropped}
 
 
-def make_job(params, assets):
+def make_job(params, assets, *, pending_frame=False):
     require(isinstance(params, dict), "请求格式错误")
     prompt = params.get("prompt")
     require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写 1 到 6000 字提示词")
@@ -102,10 +102,19 @@ def make_job(params, assets):
     soundtrack = params.get("soundtrack", False)
     require(isinstance(refs, list) and len(refs) <= 3, "最多 3 张参考图")
     require(ref_mode or not (clip or audio or soundtrack), "请先切换到 Ref2VA")
+    if pending_frame:
+        tail = params.get("tail")
+        require(isinstance(tail, dict) and mode != "t2va" and len(refs) < 3
+                and (not refs or tail.get("canvas") is True or (mode == "fl2va" and len(refs) == 1)),
+                "续拍需要预留一张首帧图，多图工作台镜头仅可额外指定一张尾帧图")
+    start = params.get("startFrame")
+    if start is not None:
+        require(not pending_frame and mode != "t2va" and refs and start == refs[-1 if ref_mode else 0],
+                "续拍首帧必须来自当前镜头的图片输入")
     if mode == "t2va":
         require(not refs, "文生视频只接受提示词，请移除参考图")
     else:
-        require(refs or clip or audio, "请至少添加一种参考素材")
+        require(refs or clip or audio or pending_frame, "请至少添加一种参考素材")
     require(type(soundtrack) is bool and (not soundtrack or (clip and not audio)), "只能选用一条音轨")
     for key, suffix in [(clip, ".mp4"), (audio, ".wav")]:
         if key is not None:
@@ -121,10 +130,13 @@ def make_job(params, assets):
         require(isinstance(key, str) and re.fullmatch(ASSET_PATTERN, key)
                 and (assets / f"{key}.png").is_file(), "参考图不存在，请重新上传")
     model = params.get("videoModel", "h3")
-    if model in suites.VIDEO:
+    if model == "infinitetalk":
+        require(not api, "InfiniteTalk 仅支持 Colab")
+        method = "talk6"
+    elif model in suites.VIDEO:
         require(not api, "Colab 专用模型不可用于外部 API")
         if model in suites.OMNI:
-            require(refs or clip, "FastH3 Omni 需要至少一张图或一段视频")
+            require(refs or clip or pending_frame, "FastH3 Omni 需要至少一张图或一段视频")
         method = params.get("method", "omni8" if model in suites.OMNI else "ltx8")
     else:
         method = params.get("method", "pika6" if ref_mode else "turbo8")
@@ -135,18 +147,28 @@ def make_job(params, assets):
     if seed is None and not api:
         seed = secrets.randbits(32)
     effects = params.get("effects", [])
-    require(type(duration) is int and (api or 5 <= duration <= 15), "请选择有效的视频时长")
+    # Native LTX uses 24*n+1 frames, including for short reaction shots.
+    minimum = 2 if model in ("ltx25-40", "ltx25-80") else 5
+    require(type(duration) is int and (api or minimum <= duration <= 15), "请选择有效的视频时长")
     if api:
         require(seed is None and not effects, "视频 API 不使用本机种子和效果")
     else:
         require(type(seed) is int and 0 <= seed < 2**32, "种子需为 0 到 4294967295 的整数")
-    catalog.video_route(params)
+    # Reserve one image for validation only. No placeholder gets saved or sent to the worker.
+    inputs = [*refs, None] if pending_frame else refs
+    catalog.video_route(dict(params, refs=inputs))
+    if (start or (pending_frame and tail.get("canvas"))) and ref_mode and model not in (*suites.CONTROL, "infinitetalk"):
+        guide = f"从 <Picture {len(inputs)}> 的画面开始，延续构图、位置和动作。"
+        if not prompt.startswith(guide) and len(guide + prompt) <= 6000:
+            prompt = guide + prompt
     require(isinstance(effects, list) and all(v in EFFECTS for v in effects)
             and len(set(effects)) == len(effects)
             and not {"paint", "cel"}.issubset(effects), "效果组合无效")
     job = dict(id=uuid.uuid4().hex, created=time.time(), state="queued", prompt=prompt.strip(),
                 mode=mode, size=size, clip=clip, audio=audio, soundtrack=soundtrack,
                 method=method, refs=refs, duration=duration, effects=effects, seed=seed)
+    if start is not None:
+        job["startFrame"] = start
     if params.get("videoModel", "h3") != "h3":
         job["videoModel"] = params["videoModel"]
     if "shotId" in params:
@@ -165,9 +187,12 @@ def make_job(params, assets):
                 and isinstance(selected.get("model"), str), "请选择有效的视频 API 模型")
         job.update(provider="api", model=selected["model"], videoApi=selected)
         job.pop("method")
-        video_api.validate(job, assets)
+        video_api.validate(dict(job, refs=inputs), assets)
+    elif model == "infinitetalk":
+        info = media.probe(assets / (audio + ".wav"))
+        require(0.5 <= float(info["format"]["duration"]) <= duration + 0.01, "对白录音超过镜头长度，请延长镜头或剪短录音")
     elif ref_mode and model not in suites.CONTROL:
-        ref2va.reference_prompt(job)
+        ref2va.reference_prompt(dict(job, refs=inputs))
     return job
 
 
@@ -285,6 +310,11 @@ class PendingJobs(queue.Queue):
             target = {"first": 0, "up": index - 1, "down": index + 1}[action]
             require(0 <= target < len(slots), "任务位置已变化，请刷新后重试")
             item = self.queue[slots[index]]
+            ordered = [self.queue[i][1] for i in slots]
+            ordered.insert(target, ordered.pop(index))
+            positions = {j["id"]: k for k, j in enumerate(ordered)}
+            require(all(positions.get(j.get("tailJob"), -1) < k for k, j in enumerate(ordered)),
+                    "连续镜头必须排在来源镜头之后")
             del self.queue[slots[index]]
             self.queue.insert(slots[target], item)
 
@@ -296,6 +326,7 @@ class Scheduler:
         self.lock = threading.RLock()
         self.engines = set()
         self.pending = PendingJobs()
+        self.transmitting = {}
         self.ready = threading.Condition(self.lock)
         self.paused = False
         self.transfers = Transfers()
@@ -326,25 +357,49 @@ class Scheduler:
             self.paused = paused
             self.ready.notify()
 
+    def can_claim(self):
+        if self.paused or self.pending.empty():
+            return False
+        if not self.transmitting:
+            return True
+        # The Colab VM serializes inference. Overlap only independent transfers
+        # from the same studio batch, never dispatch a dependent shot early.
+        with self.pending.mutex:
+            engine, job = self.pending.queue[0]
+        first = next(iter(self.transmitting.values()))
+        return (len(self.transmitting) < 3 and job.get("studioBatch") == first
+                and job.get("tailJob") not in self.transmitting)
+
     def take(self):
         # Pause, reorder, cancel and claiming the next job share one lock.
         with self.ready:
             while True:
-                self.ready.wait_for(lambda: not self.paused and not self.pending.empty())
+                self.ready.wait_for(self.can_claim)
                 engine, job = self.pending.get_nowait()
                 if job["state"] == "queued":
                     engine.change(job, state="running", stage="prepare", started=time.time())
                     return engine, job
                 self.pending.task_done()
 
+    def dispatch(self, engine, job):
+        try:
+            engine.process_job(job)
+        finally:
+            with self.ready:
+                self.transmitting.pop(job["id"], None)
+                self.pending.task_done()
+                self.ready.notify_all()
+
     def worker(self):
         while True:
             engine, job = self.take()
-            try:
-                engine.process_job(job)
-            finally:
-                self.pending.task_done()
-                del engine, job
+            if job.get("studioBatch"):
+                with self.ready:
+                    self.transmitting[job["id"]] = job["studioBatch"]
+                threading.Thread(target=self.dispatch, args=(engine, job), daemon=True).start()
+            else:
+                self.dispatch(engine, job)
+            del engine, job
 
 
 class Engine:
@@ -438,7 +493,30 @@ class Engine:
         for item in items:
             require(isinstance(item, dict), "请求格式错误")
             config = self.scheduler.video_profiles.snapshot(item.get("videoApi")) if item.get("provider") == "api" else None
-            job = make_job(item, self.assets)
+            tail = item.get("tail")
+            job = make_job(item, self.assets, pending_frame=tail is not None)
+            if tail is not None:
+                manual = tail.get("canvas") is True
+                pick, entry = tail.get("pick"), tail.get("entry", 0)
+                require("pick" in tail and ((manual and pick is None) or
+                        (type(pick) is int and 0 <= pick < (1000 if manual else 360)))
+                        and type(entry) is int and 0 <= entry < job["duration"] * 24,
+                        "续拍需要有效的上镜剪辑点和本镜入点")
+                parent = next((j for j in jobs if j.get("shotId") == tail.get("source")), None)
+                if parent is None and isinstance(tail.get("job"), str):
+                    with self.lock:
+                        parent = self.records.get(tail["job"])
+                require(parent and job.get("shotId") and parent.get("shotId") != job["shotId"]
+                        and parent.get("shotId") and parent["shotId"] == tail.get("source")
+                        and parent["state"] in ("queued","running","done")
+                        and parent.get("mode") in ("fl2va", "ref2va", "t2va")
+                        and not (parent.get("sourceJob") or parent.get("sourceAsset"))
+                        and (manual or pick < parent["duration"]*24), "请先选中或完成续拍的上一镜")
+                job.update(tailJob=parent["id"], tailFrame=pick)
+                if manual:
+                    job["canvasTail"] = True
+                if entry:
+                    job["startAt"] = entry
             jobs.append(job)
             if config:
                 configs[job["id"]] = config
@@ -456,30 +534,66 @@ class Engine:
                 if job["id"] in configs:
                     continue
                 if self.scheduler.remote:
-                    colab_link.check_ready(self.scheduler.remote, job)
+                    check = dict(job, refs=[*job["refs"], None]) if job.get("tailJob") else job
+                    colab_link.check_ready(self.scheduler.remote, check)
                     job["backend"] = "colab"
                     continue
+                require(job.get("videoModel") != "infinitetalk" or os.environ.get("FRAME_CUDA") == "1", "请先连接新版 Colab")
                 route = (catalog.video_route(job), tuple(job["effects"]))
                 if route not in checked:
                     preflight(self.data, job, queued=busy)
                     checked.add(route)
-            # Publish only when all inputs are valid and every record has been written.
-            created = []
-            try:
-                for job in jobs:
-                    folder = self.jobs / job["id"]
-                    folder.mkdir()
-                    created.append(folder)
-                    self.change(job)
-            except Exception:
-                for folder in created:
-                    shutil.rmtree(folder, ignore_errors=True)
-                raise
-            self.video_requests.update(configs)
+            return self._publish(jobs, configs)
+
+    def add_boards(self, items):
+        """Prepare every Colab image first, then publish the entire batch under one lock."""
+        require(isinstance(items, list) and 0 < len(items) <= 300, "每批请选择 1 到 300 张图片")
+        jobs = []
+        for item in items:
+            require(isinstance(item, dict) and item.get("provider") == "colab", "短剧生图需要 Colab")
+            shot = item.get("shotId")
+            require(isinstance(shot, str) and re.fullmatch(r"drama-[a-z0-9-]{1,100}", shot), "分镜编号无效")
+            job = image_generation.cloud_plan(item, self.assets)
+            job.update(id=uuid.uuid4().hex, shotId=shot, state="queued", stage="prepare",
+                       backend="colab", created=time.time())
+            jobs.append(job)
+        ids = {j["shotId"] for j in jobs}
+        require(len(ids) == len(jobs), "分镜编号重复")
+        with self.lock:
+            self.scheduler.check_gpu_idle()
+            require(self.scheduler.remote, "请先在环境与模型中连接 Colab")
+            require(not self.scheduler.closing and self.transfers.status["state"] != "running", "当前无法排队")
+            require(diagnostics.free_gib(self.data) > 0.5 + 0.01*len(jobs), "分镜图片磁盘空间不足")
+            require(not any(j.get("shotId") in ids and j["state"] in ACTIVE for j in self.records.values()),
+                    "分镜已有任务，请查看生成队列")
             for job in jobs:
-                self.records[job["id"]] = job
-                self.scheduler.enqueue(self, job)
-            return [job.copy() for job in jobs]
+                colab_link.check_ready(self.scheduler.remote, job)
+            return self._publish(jobs, {})
+
+    def _publish(self, jobs, configs):
+        # Publish only when all inputs are valid and every record has been written.
+        if len(jobs) > 1 and all(j.get("backend") == "colab" and
+                                 j.get("shotId", "").startswith(("drama-i-", "drama-v-")) for j in jobs):
+            batch = uuid.uuid4().hex
+            for job in jobs:
+                job["studioBatch"] = batch
+        created = []
+        try:
+            for job in jobs:
+                folder = self.jobs / job["id"]
+                folder.mkdir()
+                created.append(folder)
+                self.change(job)
+        except Exception:
+            for folder in created:
+                shutil.rmtree(folder, ignore_errors=True)
+            raise
+        self.video_requests.update(configs)
+        for job in jobs:
+            self.records[job["id"]] = job
+            self.scheduler.enqueue(self, job)
+        return [job.copy() for job in jobs]
+
 
     def resume_plan(self, key):
         with self.lock:
@@ -512,7 +626,7 @@ class Engine:
             if plan.next_stage != "mux":
                 preflight(self.data, plan.job, queued=queued)
             job = {k: v for k, v in plan.job.items() if k in (
-                *recovery.REF_FIELDS, "size", "shotId", "clipHasAudio", "clipDuration", "upscale")}
+                *recovery.REF_FIELDS, "size", "shotId", "clipHasAudio", "clipDuration", "upscale", "startFrame", "startAt")}
             job.update(id=uuid.uuid4().hex, state="queued", created=time.time(),
                        resumeFrom=key, resumeStages=plan.completed)
             if plan.completed:
@@ -759,6 +873,26 @@ class Engine:
         if proc.returncode:
             raise RuntimeError(log.read_text(errors="replace").strip().split("\n")[-1][-500:] or "本机命令未完成")
 
+    def resolve_tail(self, job):
+        """Bind only the rendered upstream take selected at submission, never a stale take."""
+        with self.lock:
+            source = self.records.get(job["tailJob"])
+            require(source and source["state"] == "done", "上镜未完成或已取消，请重新生成来源镜头再续拍")
+            path = self.jobs / source["id"] / "video.mp4"
+            require(path.is_file() and not path.is_symlink(), "上镜成片已移除")
+        index = job["tailFrame"]
+        if job.get("canvasTail"):
+            last = media.frame_count(path) - 1
+            index = last if index is None else min(index, last)
+        data = media.decode_frame(path, index)
+        key = normalize_image(data, self.assets, preserve=True)["id"]
+        # Keep existing <Picture N> bindings stable for reference models.
+        refs = [*job["refs"], key] if job["mode"] == "ref2va" else [key, *job["refs"]]
+        resolved = dict(job, refs=refs)
+        if job.get("provider") == "api":
+            video_api.validate(resolved, self.assets)
+        self.change(job, refs=refs, tailFrame=index, startFrame=key)
+
     def render(self, job):
         folder = self.jobs / job["id"]
         if job.get("backend") == "colab":
@@ -775,7 +909,11 @@ class Engine:
         def run(cmd):
             self.invoke(job, folder, cmd)
 
-        if job.get("videoModel") in suites.LTX:
+        if job.get("videoModel") == "infinitetalk":
+            preflight(folder, job)
+            self.change(job, stage="sample")
+            run([sys.executable, "-B", str(ROOT / "talk_video.py")])
+        elif job.get("videoModel") in suites.LTX:
             preflight(folder, job)
             self.change(job, stage="sample")
             run([sys.executable, "-B", str(ROOT / "ltx_video.py")])
@@ -825,10 +963,20 @@ class Engine:
             if job.get("mode") == "txt2img":
                 self.generate_image(job)
             elif not (job.get("sourceJob") or job.get("sourceAsset")):
+                if job.get("tailJob"):
+                    self.resolve_tail(job)
+                    if job["state"] == "stopping":
+                        raise Cancelled
                 if job.get("provider") == "api":
                     self.generate_video_api(job)
                 else:
                     self.render(job)
+                # Apply once on the canvas host, after the model or API and before upscale.
+                if job.get("startFrame"):
+                    folder = self.jobs / job["id"]
+                    self.change(job, stage="align")
+                    media.align_start(folder / "video.mp4", self.assets / (job["startFrame"] + ".png"),
+                                      job.get("startAt", 0), lambda args: self.invoke(job, folder, args))
             if job.get("upscale"):
                 self.postprocess(job)
         except Cancelled:

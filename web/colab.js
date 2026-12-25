@@ -5,9 +5,34 @@ export const suiteModels = {
   'union-40': 'LTX-2.5 动作控制 INT8', 'union-80': 'LTX-2.5 动作控制 BF16',
 };
 export const isSuite = s => Object.hasOwn(suiteModels, s.videoModel);
-export const suiteMethod = id => id.startsWith('fastomni-') ? 'omni8' : 'ltx8';
+// Respect an explicitly smaller deployment and the capabilities advertised by the worker.
+export const a100HD = remote => Boolean(remote?.videoModels?.includes('ltx25-80') &&
+  (remote.tier===80 || (!remote.tier && remote.vramMiB>=75*1024)) &&
+  (!remote.gpu || /\bA100\b/i.test(remote.gpu)));
+export const suiteMethod = (id,remote) => id.startsWith('fastomni-') ? 'omni8' :
+  id==='ltx25-80' && a100HD(remote) ? 'ltxhd' : 'ltx8';
 export const suiteChoices = (ref, remote) => Object.keys(suiteModels).filter(id =>
   remote?.videoModels?.includes(id) && ref === !id.startsWith('ltx25-'));
+export function colabIssue(status, now = Date.now()) {
+  if (status.disconnected) return '画布连接异常，请重连';
+  if (!status.remote) return '';
+  if (now >= status.remote.expires * 1000) return 'Colab 已到期，请重新连接';
+  return status.error ? 'Colab 不可用，请检查连接' : '';
+}
+
+export function weightNotice(status, route) {
+  const remote = status.remote;
+  if (colabIssue(status) || !remote?.lazy || remote.groups?.includes(route)) return null;
+  const bytes = remote.extra?.[route];
+  if (!Number.isFinite(bytes) || bytes <= 0) return null;
+  const drive = remote.cache?.state && remote.cache.state !== 'off';
+  const size = giB(bytes);
+  return {
+    label: '按需加载 ' + size + ' 并生成',
+    detail: 'Colab 临时磁盘还需准备 ' + size + ' 权重。' +
+      (drive ? '优先从 Google Drive 恢复，缺少的文件会从模型源下载。' : '未启用 Drive 缓存，将从模型源下载缺少的文件。'),
+  };
+}
 const plans = {
   'a100-auto': 'A100 · 按显存自动搭配（推荐）',
   'a100-40': '40 GB · INT8 + Klein 4B',
@@ -105,17 +130,17 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
     <div class="gpu-types" role="group" aria-label="GPU 型号">
       ${colab.gpus.map(name => `<button data-gpu="${name}" aria-pressed="${name === gpu}" ${remote || locked ? 'disabled' : ''}>${name}</button>`).join('')}
     </div>
-    ${remote ? `<div class="gpu-models"><b>${esc(remote.gpu)}${remote.vramMiB ? " · " + (remote.vramMiB/1024).toFixed(1) + " GiB 显存" : ""}</b>${remote.tier ? '<div class="detail">' + remote.tier + ' GB 方案 · 按需加载</div>' : ''}<b>已安装</b><div class="detail" data-installed>${esc(installed(remote.groups))}</div></div>` : ''}
-    ${remote?.lazy ? '<div data-cloud-state>' + cacheSummary(remote.cache, esc) + '</div>' : ''}
+    ${remote && !expired ? `<div class="gpu-models"><b>${esc(remote.gpu)}${remote.vramMiB ? " · " + (remote.vramMiB/1024).toFixed(1) + " GiB 显存" : ""}</b>${remote.tier ? '<div class="detail">' + remote.tier + ' GB 方案 · 按需加载</div>' : ''}<b>已安装</b><div class="detail" data-installed>${esc(installed(remote.groups))}</div></div>` : ''}
+    ${remote?.lazy && !expired ? '<div data-cloud-state>' + cacheSummary(remote.cache, esc) + '</div>' : ''}
     ${op?.running ? '' : `<div class="deploy-settings">
       <label class="gpu-label" for="initial-models">${remote ? '下次部署' : '启动时加载'}<span data-size></span></label>
       <select id="initial-models" data-plan>${available.map(([k,v]) =>
         '<option value="'+k+'" '+(k === pref.plan ? 'selected' : '')+'>'+v+'</option>').join('')}</select>
       <p data-plan-hint class="detail"></p>
-      <p class="detail" data-hf hidden>首次下载请在
-        <a href="https://huggingface.co/Lightricks/LTX-2.5" target="_blank" rel="noreferrer">LTX-2.5</a> 和
-        <a href="https://huggingface.co/black-forest-labs/FLUX.2-klein-9B" target="_blank" rel="noreferrer">Klein 9B（非商用）</a>
-        同意条款，连接后可在下方填写只读 HF_TOKEN。FastH3 和 Klein 4B 可单独使用。</p>
+      <p class="detail" data-hf hidden>首次下载
+        <a href="https://huggingface.co/Lightricks/LTX-2.5" target="_blank" rel="noreferrer">LTX-2.5</a> 需同意模型条款。
+        <span data-hf-klein>80 GB 档使用 <a href="https://huggingface.co/black-forest-labs/FLUX.2-klein-9B" target="_blank" rel="noreferrer">Klein 9B（非商用）</a> 时也需单独授权。</span>
+        连接后可填写只读 HF_TOKEN。40 GB 档的 Klein 4B 和 FastH3 可单独使用。</p>
       <label class="drive-switch"><input data-drive type="checkbox" ${pref.drive ? 'checked' : ''}>缓存模型到 Google Drive</label>
       <p class="detail" data-drive-hint></p>
       ${!sizes ? '<p class="cache-warn">当前服务保持原样。用完并断开后，双击「启动测试画布.command」即可启用新版后台。</p>' : ''}
@@ -178,6 +203,8 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
   function describePlan() {
     const suite = pref.plan.startsWith('a100-');
     find('[data-hf]').hidden = !suite && !remote?.videoModels?.includes('ltx25-40');
+    find('[data-hf-klein]').hidden = pref.plan==='a100-40' ||
+      (pref.plan!=='a100-80' && (remote?.tier===40 || (remote?.imageModels && !remote.imageModels.includes('klein9'))));
     find('[data-size]').textContent = suite ? '按需加载' : '约 ' + planSize(pref.plan);
     find('[data-plan-hint]').textContent = suite
       ? '文生 / 图生用 LTX-2.5，全能参考用 FastH3 Omni，生图用 FLUX.2 Klein。' +
@@ -223,7 +250,7 @@ export function colabPanel(root, info, { api, esc, icon, message, visible, refre
       if (data.progress || data.cache?.state === 'saving' || busy) setTimeout(live, 4000);
     } catch { if (active()) find('[data-cloud-state]').textContent = '暂时无法读取缓存进度，请稍后重新打开面板。'; }
   }
-  if (remote?.lazy) live();
+  if (remote?.lazy && !expired) live();
   function finish(text) {
     if (text) message(text);
     document.dispatchEvent(new Event('frame-backend'));

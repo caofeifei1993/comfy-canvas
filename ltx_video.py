@@ -46,6 +46,15 @@ def graph(job):
     audio_latent = node("LTXVEmptyLatentAudio", audio_vae=a, frames_number=frames, frame_rate=24, batch_size=1)
     images = [node("LTXVPreprocess", image=node("LoadImage", image=f"guide{i}.png"), img_compression=18)
               for i in range(len(job["refs"]))]
+    def add_keyframe_guides(p_cond, n_cond, lat):
+        for i, image in enumerate(images[1:], 1):
+            last = i == len(images) - 1
+            idx = -1 if last else (frames // 16) * 8
+            guide = node("LTXVAddGuide", positive=p_cond, negative=n_cond, latent=lat, vae=v,
+                         image=image, frame_idx=idx, strength=0.95 if last else 0.85)
+            p_cond, n_cond, lat = guide, [guide[0], 1], [guide[0], 2]
+        return p_cond, n_cond, lat
+
     if images:
         latent = node("LTXVImgToVideoInplace", image=images[0], latent=latent, vae=v, strength=1.0, bypass=False)
     guide_model = model
@@ -57,24 +66,20 @@ def graph(job):
                      frame_idx=0, strength=1.0, iclora_parameters=params)
         pos, neg, latent = guide, [guide[0], 1], [guide[0], 2]
     else:
-        for i, image in enumerate(images[1:], 1):
-            idx = -1 if i == len(images) - 1 else (frames // 16) * 8
-            guide = node("LTXVAddGuide", positive=pos, negative=neg, latent=latent, vae=v,
-                         image=image, frame_idx=idx, strength=0.8)
-            pos, neg, latent = guide, [guide[0], 1], [guide[0], 2]
+        pos, neg, latent = add_keyframe_guides(pos, neg, latent)
 
     sampler = node("SamplerEulerAncestral", eta=0.0, s_noise=1.0)
     noise = node("RandomNoise", noise_seed=job["seed"])
 
-    def sample(net, schedule, vid, snd):
-        guider = node("LTXVDualCFGGuider", model=net, positive=pos, negative=neg, video_cfg=1.0, audio_cfg=1.0)
+    def sample(net, schedule, vid, snd, p_cond, n_cond):
+        guider = node("LTXVDualCFGGuider", model=net, positive=p_cond, negative=n_cond, video_cfg=1.0, audio_cfg=1.0)
         joint = node("LTXVConcatAVLatent", video_latent=vid, audio_latent=snd)
         result = node("SamplerCustomAdvanced", noise=noise, guider=guider, sampler=sampler,
                       sigmas=node("ManualSigmas", sigmas=schedule), latent_image=joint)
         separate = node("LTXVSeparateAVLatent", av_latent=result)
         return separate, [separate[0], 1]
 
-    latent, audio_latent = sample(guide_model, SCHEDULE, latent, audio_latent)
+    latent, audio_latent = sample(guide_model, SCHEDULE, latent, audio_latent, pos, neg)
     if control or len(images) > 1:
         crop = node("LTXVCropGuides", positive=pos, negative=neg, latent=latent)
         pos, neg, latent = crop, [crop[0], 1], [crop[0], 2]
@@ -83,7 +88,12 @@ def graph(job):
         latent = node("LTXVLatentUpsampler", samples=latent, upscale_model=up, vae=v)
         if images:
             latent = node("LTXVImgToVideoInplace", image=images[0], latent=latent, vae=v, strength=1.0, bypass=False)
-        latent, audio_latent = sample(model, REFINE, latent, audio_latent)
+        if not control and len(images) > 1:
+            pos, neg, latent = add_keyframe_guides(pos, neg, latent)
+        latent, audio_latent = sample(model, REFINE, latent, audio_latent, pos, neg)
+        if not control and len(images) > 1:
+            crop = node("LTXVCropGuides", positive=pos, negative=neg, latent=latent)
+            pos, neg, latent = crop, [crop[0], 1], [crop[0], 2]
     sound = node("LTXVAudioVAEDecode", samples=audio_latent, audio_vae=a)
     node("SaveAudio", audio=sound, filename_prefix="ltx_audio")
     pixels = node("VAEDecodeTiled", samples=latent, vae=v, tile_size=512, overlap=64,

@@ -5,6 +5,7 @@ import re
 import shutil
 import tempfile
 import time
+import threading
 from pathlib import Path
 from PIL import Image
 
@@ -36,6 +37,8 @@ def media_names(params):
     require(isinstance(refs, list) and len(refs) <= 3, "参考图数量无效")
     items = [(k, ".png") for k in refs]
     items += [(params[k], ext) for k, ext in (("clip", ".mp4"), ("audio", ".wav")) if params.get(k)]
+    if params.get("style"):
+        items.append((params["style"]["id"], ".safetensors"))
     result = []
     for key, ext in items:
         require(isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key), "素材编号无效")
@@ -148,6 +151,8 @@ class Transport:
             profile = info.get("profile")
             if profile in suites.PROFILES:
                 result.update(profile=profile, tier=suites.tier_for(profile, info["vramMiB"]))
+        if info.get("dramaLora") is True:
+            result["dramaLora"] = True
         if isinstance(info.get("imageModels"), list):
             result["imageModels"] = [m for m in IMAGE_MODELS if m in info["imageModels"]]
         if isinstance(info.get("videoSizes"), list):
@@ -163,6 +168,7 @@ class Transport:
 def check_ready(config, job=None):
     require(time.time() < config["expires"], "Colab 运行时间已到，请连接新的模型地址")
     if job and job.get("mode") == "txt2img":
+        require(not job.get("style") or config.get("dramaLora"), "当前服务不支持风格 LoRA，请重新部署 Colab")
         require(job.get("model") in IMAGE_MODELS and job["model"] in config.get("imageModels", []),
                 "当前 Colab 未提供该图片模型，请检查显存或部署新版服务")
         return
@@ -182,6 +188,11 @@ def check_ready(config, job=None):
         require(not job.get("upscale"), "远程生成请关闭自动超分，出片后可在本机单独超分")
 
 
+# Per-batch uploads are content-addressed. Only reuse files acknowledged by this VM.
+_batch_lock = threading.Lock()
+_batch_uploads = {}
+
+
 def generate(config, folder, assets, job, change, cancelled):
     link = Transport(config["address"])
     info = link.check()
@@ -192,6 +203,8 @@ def generate(config, folder, assets, job, change, cancelled):
     key = job["id"]
     image = job.get("mode") == "txt2img"
     params = {k: job[k] for k in (IMAGE_PARAMS if image else PARAMS)}
+    if image and job.get("style"):
+        params["style"] = job["style"]
     if not image:
         if job.get("videoModel", "h3") != "h3":
             params["videoModel"] = job["videoModel"]
@@ -201,9 +214,15 @@ def generate(config, folder, assets, job, change, cancelled):
         if "videoSizes" in info:
             params["size"] = size
     sizes = {}
+    batch = (link.address, job.get("studioBatch")) if job.get("studioBatch") else None
+    with _batch_lock:
+        known = _batch_uploads.get(batch, {}).copy() if batch else {}
     change("upload")
     for i, name in enumerate(media_names(params)):
-        sizes[name] = send_file(assets / name, f"{key}-in{i}", link.transfer, cancelled)
+        if name in known and (assets / name).stat().st_size == known[name]:
+            sizes[name] = known[name]
+        else:
+            sizes[name] = send_file(assets / name, f"{key}-in{i}", link.transfer, cancelled)
     if cancelled():
         raise InterruptedError("已取消")
     # Publish last. The worker never starts an incomplete transfer or replays an ID.
@@ -239,6 +258,11 @@ def generate(config, folder, assets, job, change, cancelled):
                     if cancelled():
                         raise InterruptedError("已取消")
                     result.replace(folder / result.name)
+                if batch:
+                    with _batch_lock:
+                        _batch_uploads.setdefault(batch, {}).update(sizes)
+                        while len(_batch_uploads) > 4:
+                            del _batch_uploads[next(iter(_batch_uploads))]
                 return
             if data.get("stage") == "weights" and config.get("lazy"):
                 change("weights", data.get("progress"))

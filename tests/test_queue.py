@@ -32,6 +32,118 @@ class QueueTests(unittest.TestCase):
     def action(self, action, job=None, project=ORIGINAL):
         return self.projects.queue_view(dict(action=action, project=project, job=job and job["id"]))
 
+    def test_drama_tail_tracks_the_cut_and_rejects_reordering(self):
+        import media
+        from engine import normalize_image
+        self.action("pause")
+        next_shot = dict(self.item(2), refs=[], tail=dict(source="1", pick=71))
+        a,b = self.a.add_many([self.item(1), next_shot])
+        self.assertEqual(b['tailJob'],a['id'])
+        self.assertEqual(b['tailFrame'],71)
+        for action, job in [('up',b),('first',b),('down',a)]:
+            with self.assertRaisesRegex(ValueError,'连续镜头'):
+                self.action(action,job)
+        with self.assertRaises(ValueError):
+            self.b.add(dict(next_shot,tail=dict(source='1',pick=71,job=a['id'])))
+        self.action("resume")
+        _,parent = self.scheduler.take()
+        original=self.a.jobs/parent['id']/'video.mp4'
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=128x96:r=24:d=5',
+                        '-c:v','libx264',str(original)],check=True,timeout=20)
+        self.a.change(parent,state='done')
+        _,child = self.scheduler.take()
+        self.a.resolve_tail(child)
+        frame=lambda index: normalize_image(media.decode_frame(original,index),self.a.assets,preserve=True)['id']
+        self.assertEqual(child['refs'],[frame(71)])
+        self.assertNotEqual(child['refs'],[frame(119)])
+
+    def test_cut_frame_across_cloud_models(self):
+        import time
+        from h3 import catalog
+        import media
+        from engine import normalize_image
+        self.action("pause")
+        self.scheduler.remote = dict(expires=time.time()+60, lazy=True, imageModels=['klein4'],
+                                     groups=[], videoModels=list(catalog.CLOUD_VIDEO),
+                                     videoSizes=['864x480'])
+        clip, sound = 'c'*64, 'd'*64
+        sample = self.a.assets / (clip+'.mp4')
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=128x96:r=24:d=5',
+                        '-c:v','libx264',str(sample)],check=True,timeout=20)
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','anullsrc=r=32000:cl=stereo',
+                        '-t','1',str(self.a.assets/(sound+'.wav'))],check=True,timeout=20)
+        plans=[self.item(0)]
+        for i,model in enumerate(catalog.CLOUD_VIDEO,1):
+            p=dict(self.item(i), videoModel=model, mode='fl2va', refs=[], size='864x480',
+                   tail=dict(source=str(i-1),pick=101))
+            if model.startswith(('fastomni-', 'union-')) or model=='infinitetalk':
+                p.update(mode='ref2va')
+            if model.startswith('union-'):
+                p.update(clip=clip,method='ltxhd')
+            if model=='infinitetalk':
+                p.update(method='talk6',audio=sound)
+            plans.append(p)
+        result=self.a.add_many(plans)
+        self.action('resume')
+        expected=normalize_image(media.decode_frame(sample,101),self.a.assets,preserve=True)['id']
+        for i,job in enumerate(result):
+            _,current=self.scheduler.take()
+            self.assertEqual(current['id'],job['id'])
+            if i:
+                self.assertEqual(current['refs'],[])
+                self.assertEqual(current['tailJob'],result[i-1]['id'])
+                self.a.resolve_tail(current)
+                self.assertEqual(current['refs'],[expected])
+                self.assertEqual(current.get('videoModel', 'h3'),plans[i]['videoModel'])
+                self.assertTrue(catalog.video_route(current))
+            (self.a.jobs/current['id']/'video.mp4').write_bytes(sample.read_bytes())
+            self.a.change(current,state='done')
+
+    def test_tail_preserves_required_inputs(self):
+        self.action('pause')
+        base=dict(self.item(2),refs=[],mode='ref2va',tail=dict(source='1',pick=42))
+        for params in [dict(videoModel='infinitetalk',method='talk6'),
+                       dict(videoModel='union-40'),dict(videoModel='ltx25-40',mode='t2va'),
+                       dict(videoModel='h3',refs=[self.asset])]:
+            with self.assertRaises(ValueError):
+                self.a.add_many([self.item(1),dict(base,**params)])
+        self.assertFalse(self.projects.queue_view()['waiting'])
+
+
+    def test_drama_tail_not_replaced_by_stale_image(self):
+        self.action('pause')
+        second = dict(self.item(2),refs=[],tail=dict(source='1',pick=71))
+        for bad in [second,dict(second,tail=None),dict(second,tail={'source':'1','pick':-1})]:
+            with self.assertRaises(ValueError):
+                self.a.add(bad)
+        first,second=self.a.add_many([self.item(1),second])
+        self.action('cancel',first)
+        self.action('resume')
+        _,child=self.scheduler.take()
+        with self.assertRaisesRegex(ValueError,'上镜未完成'):
+            self.a.resolve_tail(child)
+        self.assertFalse(child['refs'])
+
+
+    def test_studio_transfers_wait_for_the_parent(self):
+        import time
+        self.scheduler.remote = dict(expires=time.time()+100, groups=['turbo8'])
+        parent, child, sibling = self.a.add_many([
+            dict(self.item(1),shotId='drama-v-1'),
+            dict(self.item(2),shotId='drama-v-2',refs=[],tail=dict(source='drama-v-1',pick=95)),
+            dict(self.item(3),shotId='drama-v-3')])
+        self.assertTrue(parent['studioBatch'])
+        self.assertEqual(parent['studioBatch'],child['studioBatch'])
+        _,first = self.scheduler.take()
+        self.scheduler.transmitting[first['id']] = first['studioBatch']
+        self.assertFalse(self.scheduler.can_claim())
+        self.scheduler.transmitting.clear()
+        _,second = self.scheduler.take()
+        self.scheduler.transmitting[second['id']] = second['studioBatch']
+        self.assertTrue(self.scheduler.can_claim())
+        self.action('pause')
+        self.assertFalse(self.scheduler.can_claim())
+
     def test_cross_project_dispatch(self):
         self.action("pause")
         a, b = self.a.add_many([self.item(1), self.item(2)])

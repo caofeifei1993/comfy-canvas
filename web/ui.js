@@ -8,8 +8,9 @@ export const esc = (value) =>
 export const icon = (name) =>
   '<svg class="icon" aria-hidden="true"><use href="/icons.svg#' + name + '"></use></svg>';
 export const methodName = (key) =>
-  ({ omni8: 'Omni 8 步', ltx8: '蒸馏 8 步', ltxhd: '两阶段 8 + 3 步', turbo8: 'Turbo 8 步', pika6: 'Pika 6 步', turbo4: 'Turbo 4 步（试用）' })[key];
+  ({ talk6: '单人对白 6 步', omni8: 'Omni 8 步', ltx8: '蒸馏 8 步', ltxhd: '两阶段 8 + 3 步', turbo8: 'Turbo 8 步', pika6: 'Pika 6 步', turbo4: 'Turbo 4 步（试用）' })[key];
 export const modelName = (shot) => {
+  if (shot.videoModel === 'infinitetalk') return 'InfiniteTalk';
   if (shot.videoApi || shot.provider === 'api') return '视频 API';
   if (isSuite(shot)) return suiteModels[shot.videoModel];
   if (!shot.videoModel || shot.videoModel === 'h3') return 'MiniMax H3';
@@ -36,7 +37,7 @@ export const projectUrl = (path) => prefix + path;
 export async function api(path, data, options = {}) {
   const payload = data instanceof File ? data : JSON.stringify(data);
   const res = await fetch(
-    path.startsWith('/api/projects') ? path : projectUrl(path),
+    path.startsWith('/api/projects') || /^\/p\/[0-9a-f]{32}\//.test(path) ? path : projectUrl(path),
     data === undefined
       ? {}
       : {
@@ -207,14 +208,15 @@ export function openUpscale(onSubmit, job) {
   };
 }
 export function openSettings(s, onSave) {
-  if (!s.videoApi && isSuite(s)) {
+  if (!s.videoApi && (isSuite(s) || s.videoModel === 'infinitetalk')) {
+    const talk = s.videoModel === 'infinitetalk';
     const omni = s.videoModel.startsWith('fastomni-');
     dialog('生成参数', '<form><label class="field">' + modelName(s) + '<select name="method">' +
-      (omni ? ['omni8'] : ['ltx8', 'ltxhd']).map(id => '<option value="' + id + '" ' +
+      (talk ? ['talk6'] : omni ? ['omni8'] : ['ltx8', 'ltxhd']).map(id => '<option value="' + id + '" ' +
         (s.method === id ? 'selected' : '') + '>' + methodName(id) + '</option>').join('') +
       '</select></label><label class="field">随机种子<input type="number" min="0" max="4294967295" step="1" name="seed" value="' +
       esc(s.seed ?? '') + '" placeholder="留空则每次随机"></label><p class="detail">' +
-      (omni ? '请至少提供一张图或一段视频。' :
+      (talk ? '需要单人首帧和本镜对白录音。' : omni ? '请至少提供一张图或一段视频。' :
         '单阶段直接生成。两阶段先生成低分辨率画面，再放大 2 倍并细化。镜头尺寸为最终输出尺寸。') +
       '</p><button class="primary">保存参数</button></form>');
     body.querySelector('form').onsubmit = (event) => {
@@ -440,7 +442,7 @@ export function openHelp() {
     '<p class="detail">展开 OpenCut 后可最大化。拖边裁剪，选中片段按 S 分割，空格预览。剪辑区的撤销与画布独立。点「背景音乐」配乐，点「导出」下载视频。关闭页面前请等剪辑显示「已保存至本地」。</p>' +
     '<p class="detail">选中素材里的图片或视频，点「超分」，或从素材蓝点拖到超分节点或工具栏超分按钮。成片可以从视频输出的青色圆点拖到空白处，或点「接超分」。点连线可换源或断开。选好倍率和模型，点「开始超分」才会处理。</p>' +
       '<p class="detail">镜头「参数」里的自动超分默认关闭。已有视频也可从生成记录点「超分」。原片和原声保留，取帧始终读取原片。</p>' +
-      '<p class="detail">从视频输出的橙色端口拖到下一个镜头，默认使用尾帧。拖到空白处可新建下一幕。点镜头内的「选帧」可固定帧号，上一幕重新生成成功后自动同步，不会自动生成下一幕。</p>' +
+      '<p class="detail">在下一镜点「接上镜尾帧」，可将多镜一起排队。也可从视频输出橙色端口拖到目标镜头或空白处。点「选帧」可指定上镜画面。画布用选帧对齐新片开头，接下来 3 帧渐变到生成画面。</p>' +
       '<p class="detail">图生视频将取帧作为首帧，其余参考图依次用于后续引导。Ref2VA 会将取帧加在已有图片之后。合计最多 3 张图。</p>' +
       '<p class="detail">从素材的蓝色端口拖到镜头，或从镜头的绿色端口反向拖到素材。拖蓝点到空白处，或点素材上的「＋镜头」，可新建共享镜头。按 Esc 取消拖线。</p>' +
       '<p class="detail">替换素材会同步到所有关联镜头。点击连线或镜头中的素材名称可改接、断开或转为独立素材。已提交任务和历史视频不会变化。</p>' +
@@ -481,6 +483,7 @@ export const stages = {
   audio: '解码原声',
   decode: '解码视频',
   mux: '合成音画',
+  align: '对齐续拍首帧',
   upscale: '视频超分',
 };
 export function askResume(j, plan, action) {

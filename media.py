@@ -121,3 +121,31 @@ def decode_frame(path, index):
     if not data:
         raise ValueError("成片中没有这一帧")
     return data
+
+def align_start(video, image, entry, run):
+    """Anchor the first visible frame after inference, even on reference-only models."""
+    video, image = video.resolve(), image.resolve()
+    track = next(s for s in probe(video)["streams"] if s["codec_type"] == "video")
+    total = int(track.get("nb_frames") or frame_count(video))
+    if not 0 <= entry < total:
+        raise ValueError("续拍成片短于本镜剪辑入点")
+    w, h = track["width"], track["height"]
+    # The canvas normalizes every output to 24 fps. Start at full opacity,
+    # then blend back over three frames without inserting time or shifting audio.
+    vf = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
+          f"crop={w}:{h},setsar=1,format=yuva420p,fade=t=out:s=0:n=4:alpha=1,"
+          f"setpts=PTS-STARTPTS+{entry}/24/TB[guide];"
+          "[0:v][guide]overlay=eof_action=pass:repeatlast=0[out]")
+    dest = video.with_name("aligned.partial.mp4")
+    try:
+        run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "3", *INPUT_OPTIONS,
+             "-i", str(video), "-loop", "1", "-framerate", "24", "-t", "0.208333", "-i", str(image),
+             "-filter_complex_threads", "2", "-filter_complex", vf, "-map", "[out]", "-map", "0:a:0?",
+             "-c:v", "libx264", "-preset", "veryfast", "-threads", "4", "-crf", "14",
+             "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(dest)])
+        output = next(s for s in probe(dest)["streams"] if s["codec_type"] == "video")
+        if (output["width"], output["height"], int(output.get("nb_frames") or frame_count(dest))) != (w, h, total):
+            raise ValueError("续拍首帧对齐后尺寸或帧数异常，已保留原片")
+        dest.replace(video)
+    finally:
+        dest.unlink(missing_ok=True)

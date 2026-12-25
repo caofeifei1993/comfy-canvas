@@ -80,6 +80,8 @@ def live(scheduler):
     info = Transport(remote["address"]).check()
     with scheduler.lock:
         require(remote is scheduler.remote, "连接已变化")
+        # Share this model inventory with the main canvas, not just the settings drawer.
+        remote.update({k: info[k] for k in ("cache", "groups", "extra") if k in info})
         return dict(cache=info.get("cache"), progress=info.get("progress"), groups=info["groups"])
 
 

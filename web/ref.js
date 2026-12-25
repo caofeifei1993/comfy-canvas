@@ -1,4 +1,4 @@
-import { isSuite, suiteMethod } from './colab.js';
+import { a100HD, isSuite, suiteMethod } from './colab.js';
 import { projectUrl, icon, esc, api, choose, defaultVideoSize } from './ui.js';
 
 export const isRef = (s) => s.mode === 'ref2va';
@@ -9,8 +9,12 @@ export const selectors = `<div class="modes" aria-label="生成模式">
   <button data-do="ref2va" title="Ref2VA · 参考图片、视频和音频生成">全能参考</button>
 </div>`;
 
-export function setMode(s, mode) {
+export function setMode(s, mode, remote) {
   if (mode === s.mode) return;
+  if (!s.videoApi && s.videoModel === 'infinitetalk') {
+    s.videoModel = 'h3';
+    delete s.guideMethod;
+  }
   if (!s.videoApi && isSuite(s)) {
     const tier = s.videoModel.split('-')[1];
     if (mode === 'ref2va') {
@@ -20,7 +24,7 @@ export function setMode(s, mode) {
     } else if (isRef(s)) {
       s.referenceModel = s.videoModel;
       s.videoModel = 'ltx25-' + tier;
-      s.method = s.guideMethod === 'ltxhd' ? 'ltxhd' : 'ltx8';
+      s.method = ['ltx8','ltxhd'].includes(s.guideMethod) ? s.guideMethod : suiteMethod(s.videoModel,remote);
     }
     s.mode = mode;
     return;
@@ -32,6 +36,21 @@ export function setMode(s, mode) {
     s.method = s.guideMethod || 'turbo8';
   }
   s.mode = mode;
+}
+
+// Keep specialized input modes. Ordinary frame continuations use the active A100 preset.
+export function continuationSettings(take, remote) {
+  const hd = a100HD(remote) && !take.videoApi && take.mode!=='ref2va' &&
+    (!take.videoModel || take.videoModel==='h3' || /^(ltx25-|sulphur3)/.test(take.videoModel));
+  const videoModel = hd ? 'ltx25-80' : take.videoModel || 'h3';
+  const talk = videoModel === 'infinitetalk';
+  const control = videoModel.startsWith('union-');
+  const ref = talk || control || videoModel.startsWith('fastomni-') ||
+    (take.mode === 'ref2va' && take.videoApi?.provider !== 'videos');
+  const method = hd ? 'ltxhd' : talk ? 'talk6' : isSuite(take) ? (take.method || suiteMethod(videoModel)) :
+    ref ? 'pika6' : (take.method || 'turbo8');
+  return { frameOnly: !talk && !control, mode: ref ? 'ref2va' : 'fl2va', method, videoModel,
+    size: take.size, videoApi: take.videoApi, duration: take.videoApi ? take.duration : 5 };
 }
 
 // Media belongs to a source node. A shot stores only its materialId and generation settings.
@@ -83,22 +102,31 @@ export function combinedMedia(s, material) {
   return { ...material, refs: isRef(s) ? [...refs, key] : [key, ...refs] };
 }
 
-export function jobInput(s, material) {
-  const m = isText(s) ? { refs: [] } : combinedMedia(s, material);
-  if (!m || m.refs.length > 3 || (!isText(s) && s.frameLink && !s.frameLink.asset))
+export function jobInput(s, material, tail = null) {
+  const keepTailEnd = tail && !tail.canvas && s.studioTail && !isRef(s) && material?.refs?.length === 1;
+  const m = tail ? { ...material, refs: (tail.canvas || keepTailEnd) ? material?.refs || [] : [] } :
+    isText(s) ? { refs: [] } : combinedMedia(s, material);
+  const count = (m?.refs.length || 0) + Number(!!tail);
+  if (!m || count > 3 || (tail && isText(s)) || (!tail && !isText(s) && s.frameLink && !s.frameLink.asset))
     throw Error('请检查上一幕的取帧和参考图数量');
   const { prompt, duration, method, seed, effects } = s;
-  if (!s.videoApi && isSuite(s) && isRef(s)) {
-    if (s.videoModel.startsWith('union-') && (!m.clip || m.refs.length > 1 || m.audio || m.soundtrack))
-      throw Error('动作控制需要一段人物视频，可加一张首帧，请关闭参考音轨。');
-    if (!m.refs.length && !m.clip) throw Error('FastH3 Omni 需要图片或视频参考。');
+  if (!s.videoApi && s.videoModel === 'infinitetalk' &&
+      (!isRef(s) || !m.audio || m.clip || m.soundtrack || count !== 1)) {
+    throw Error('InfiniteTalk 需要一张单人图或上镜剪辑尾帧，以及一段对白录音');
   }
+  if (!s.videoApi && isSuite(s) && isRef(s)) {
+    if (s.videoModel.startsWith('union-') && (!m.clip || count > 1 || m.audio || m.soundtrack))
+      throw Error('动作控制需要一段人物视频，可加一张首帧，请关闭参考音轨。');
+    if (!tail && !m.refs.length && !m.clip) throw Error('FastH3 Omni 需要图片或视频参考。');
+  }
+  const startFrame = !tail && !isText(s) && s.frameLink?.asset;
   return {
     shotId: s.id,
+    ...(tail ? {tail} : startFrame ? {startFrame} : {}),
     prompt,
     duration,
     size: s.size || defaultVideoSize,
-    ...(!s.videoApi && s.videoModel && s.videoModel !== 'h3' ? {videoModel: isRef(s) && !isSuite(s) ? 'sulphur3' : s.videoModel} : {}),
+    ...(!s.videoApi && s.videoModel && s.videoModel !== 'h3' ? {videoModel: isRef(s) && s.videoModel.startsWith('sulphur3') ? 'sulphur3' : s.videoModel} : {}),
     ...(s.videoApi ? {} : { method }),
     seed,
     effects,
@@ -188,13 +216,13 @@ export function updateGenerator(s, gen, material) {
   for (const el of gen.querySelectorAll('.modes button'))
     el.setAttribute('aria-pressed', el.dataset.do === (s.mode || 'fl2va'));
   gen.querySelector('.tag').textContent = s.videoApi ? '视频 API' :
-    isSuite(s) ? (s.videoModel.startsWith('fastomni-') ? 'FastH3 Omni' : 'LTX-2.5') : s.videoModel && s.videoModel !== 'h3' ? 'Sulphur-3' : ref ? 'Pika 6 步' : 'MiniMax H3';
+    s.videoModel==='infinitetalk' ? 'InfiniteTalk' : isSuite(s) ? (s.videoModel.startsWith('fastomni-') ? 'FastH3 Omni' : 'LTX-2.5') : s.videoModel && s.videoModel !== 'h3' ? 'Sulphur-3' : ref ? 'Pika 6 步' : 'MiniMax H3';
   const field = gen.querySelector('textarea');
   field.placeholder = isText(s) ? '直接描述主体、场景、动作和镜头运动，无需上传素材。' : ref
     ? '描述想要的动作、运镜和声音。可以点击下方标签指定素材用途。'
     : '描述你想要的画面、动作和镜头运动…';
   const box = gen.querySelector('.bindings');
-  box.hidden = !ref || !material || (!s.videoApi && s.videoModel?.startsWith('union-'));
+  box.hidden = !ref || !material || (!s.videoApi && (s.videoModel?.startsWith('union-') || s.videoModel==='infinitetalk'));
   if (box.hidden) {
     box.replaceChildren();
     return;

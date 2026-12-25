@@ -25,6 +25,9 @@ class Worker:
         if vram:
             self.info.update(vramMiB=vram, profile=profile)
             self.info["videoModels"].extend(video_models)
+            if cache is not None and suites.capacity(vram):
+                self.info["videoModels"].append("infinitetalk")
+                self.info["dramaLora"] = True
         self.active = {}
         self.cache = cache
         self.loading = None
@@ -53,7 +56,7 @@ class Worker:
         require(isinstance(params, dict), "无效任务参数")
         image = params.get("mode") == "txt2img"
         if image:
-            require(self.cache is not None and set(params) == set(IMAGE_PARAMS), "无效的图片任务")
+            require(self.cache is not None and set(params) - {"style"} == set(IMAGE_PARAMS), "无效的图片任务")
             require(params.get("model") in self.info["imageModels"], "显存不支持该图片模型")
             params = cloud_plan(dict(params, provider="local"))
             route = params["model"]
@@ -83,6 +86,9 @@ class Worker:
                 future = self.pool.submit(models.prepare, names, meter, self.cache, cancel)
                 self.loading = (key, params, names, meter, cancel, future)
                 return
+            # Drive restore or preloading may have completed outside this worker.
+            if self.info["extra"].get(route):
+                self.inventory()
         self.enqueue(key, params)
 
     def enqueue(self, key, params):

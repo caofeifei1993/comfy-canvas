@@ -13,9 +13,11 @@ def command(folder):
     files = stage / "handoff" if (stage / "handoff").is_dir() else SHARED
     for path in (stage / "user", stage / "tmp", stage / "out", files / "input", files / "models/embeddings"):
         path.mkdir(parents=True, exist_ok=True)
-    categories = ("diffusion_models", "text_encoders", "vae", "loras", "embeddings", "checkpoints", "latent_upscale_models")
+    categories = ("diffusion_models", "text_encoders", "vae", "loras", "embeddings", "checkpoints", "latent_upscale_models", "audio_encoders", "model_patches")
     paths = {group: str(MODELS / group) for group in categories}
     paths.update(embeddings=str(files / "models/embeddings"), custom_nodes=str(NODES), is_default=True)
+    if (files / "models/loras").is_dir():
+        paths["loras"] += "\n" + str(files / "models/loras")
     config = stage / "frame.yaml"
     # JSON is also valid YAML. This quotes spaces, punctuation and Unicode paths.
     config.write_text(json.dumps({"frame": paths}, ensure_ascii=False), encoding="utf8")

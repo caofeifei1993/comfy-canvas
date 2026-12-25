@@ -129,7 +129,17 @@ function autosave(project) {
     if (document.hidden) retry();
   });
   if (pending) timer = setTimeout(retry, 50);
-  return { save, flush };
+  // Follow external studio renders only while this tab has no unpublished edits.
+  async function followStudio(ready) {
+    const clean = () => !blocked && !pending && !inFlight && ready();
+    if (!clean()) return;
+    const latest = await api(route(project.id));
+    if (!clean() || latest.revision <= project.revision || !latest.lastWrite?.startsWith('studio-')) return;
+    Object.assign(project, latest);
+    last = JSON.stringify(latest.board);
+    return latest.board;
+  }
+  return { save, flush, followStudio };
 }
 
 export async function openWorkspace(legacy) {

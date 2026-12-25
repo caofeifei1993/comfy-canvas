@@ -45,7 +45,8 @@ def validate(job, assets):
     if provider == "ark":
         require(not job["clip"], "火山方舟的参考视频需要公网链接或素材 ID。画布不公开上传文件，请移除视频或选择本机模型")
         require(not job["audio"] or job["refs"], "此接口使用音频时需要同时提供参考图")
-    paths = [assets / (key + ".png") for key in job["refs"]]
+    # A queued upstream frame reserves its slot. Recheck total size after extraction.
+    paths = [assets / (key + ".png") for key in job["refs"] if key is not None]
     for field, ext in (("clip", "mp4"), ("audio", "wav")):
         if job.get(field):
             paths.append(assets / (job[field] + "." + ext))

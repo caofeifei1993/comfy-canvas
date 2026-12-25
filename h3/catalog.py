@@ -94,12 +94,22 @@ for variant, (source, size, sha) in S3_FILES.items():
 FILES.update(suites.FILES)
 GROUPS.update(suites.GROUPS)
 LABELS.update(suites.LABELS)
-CLOUD_VIDEO = (*VIDEO_MODELS, *suites.VIDEO)
-CLOUD_ROUTES = (*VIDEO_ROUTES, *(k for k in suites.GROUPS if k not in suites.FLUX))
+TALK = json.loads((HERE / "infinitetalk.json").read_text(encoding="utf-8"))
+FILES.update(TALK)
+GROUPS["infinitetalk"] = list(TALK)
+LABELS["infinitetalk"] = "InfiniteTalk · 单人对白"
+CLOUD_VIDEO = (*VIDEO_MODELS, *suites.VIDEO, "infinitetalk")
+CLOUD_ROUTES = (*VIDEO_ROUTES, "infinitetalk", *(k for k in suites.GROUPS if k not in suites.FLUX))
 
 
 def video_route(job):
     model = job.get("videoModel", "h3")
+    if model == "infinitetalk":
+        if (job.get("mode") != "ref2va" or job.get("method") != "talk6" or len(job.get("refs", [])) != 1
+                or not job.get("audio") or job.get("clip") or job.get("soundtrack") or job.get("effects")
+                or job.get("upscale", "off") != "off" or job.get("size") not in ("864x480", "480x864")):
+            raise ValueError("InfiniteTalk 需要一张人物图和一段对白录音，请使用横屏或竖屏 480p")
+        return model
     if model in suites.VIDEO:
         return suites.video_route(job)
     if model not in VIDEO_MODELS:

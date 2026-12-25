@@ -83,9 +83,16 @@ class SuiteTests(unittest.TestCase):
                 self.assertEqual(inputs(g, "ImageFromBatch")[0]["length"], 120)
                 self.assertEqual(inputs(g, "LTXVEmptyLatentAudio")[0]["frames_number"], 121)
                 self.assertEqual(inputs(g, "ImageCrop")[0]["width"], 720)
-                self.assertEqual(len(inputs(g, "LTXVAddGuide")), 1 if control else 2)
+                self.assertEqual(len(inputs(g, "LTXVAddGuide")), 1 if control else (4 if method == "ltxhd" else 2))
+                self.assertEqual(len(inputs(g, "LTXVCropGuides")), 1 if control or method != "ltxhd" else 2)
                 self.assertEqual(len(inputs(g, "GetICLoRAParameters")), int(control))
                 self.assertEqual(len(inputs(g, "LoadVideo")), int(control))
+        for method in ("ltx8", "ltxhd"):
+            two = ltx_video.graph(dict(mode="fl2va", refs=[self.ref, "b" * 64], clip=None, size="1280x720",
+                                       duration=5, videoModel="ltx25-80", method=method, prompt="transition", seed=2))
+            guides = inputs(two, "LTXVAddGuide")
+            self.assertEqual(len(guides), 2 if method == "ltxhd" else 1)
+            self.assertTrue(all(item["frame_idx"] == -1 and item["strength"] >= 0.9 for item in guides))
         job = make_job(dict(mode="t2va", videoModel="ltx25-40", prompt="海上日出"), self.root)
         self.assertEqual(job["method"], "ltx8")
         self.assertFalse(inputs(ltx_video.graph(job), "LoadImage"))

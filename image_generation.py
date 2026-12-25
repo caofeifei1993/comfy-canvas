@@ -9,7 +9,7 @@ import sys
 from PIL import Image, ImageOps
 
 import image_api
-from h3 import catalog, diagnostics, downloads, suites
+from h3 import catalog, diagnostics, downloads, suites, style_lora
 from h3.paths import MODELS, COMFY
 from h3.validation import require, digest
 
@@ -57,7 +57,8 @@ def cloud_plan(data, assets=None):
     prompt, seed = data.get("prompt"), data.get("seed")
     require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 6000, "请填写图片提示词")
     require(seed is None or type(seed) is int and 0 <= seed < 2**32, "种子范围为 0 到 4294967295")
-    return dict(mode="txt2img", provider=data["provider"], model=model, prompt=prompt.strip(), refs=refs,
+    style = style_lora.validate(data["style"], model, assets) if "style" in data else None
+    return dict(mode="txt2img", **({"style": style} if style else {}), provider=data["provider"], model=model, prompt=prompt.strip(), refs=refs,
                 size=data["size"], seed=secrets.randbits(32) if seed is None else seed)
 
 
@@ -142,6 +143,9 @@ def klein_graph(job):
         return [key, 0]
 
     model = add("UNETLoader", unet_name=unet, weight_dtype="default")
+    if style := job.get("style"):
+        model = add("LoraLoaderModelOnly", model=model, lora_name=style["id"]+".safetensors",
+                    strength_model=style["strength"])
     clip = add("CLIPLoader", clip_name=text, type="flux2", device="default")
     vae = add("VAELoader", vae_name=vae_name)
     pos = add("CLIPTextEncode", clip=clip, text=job["prompt"])
@@ -203,6 +207,12 @@ def run_local(folder, job):
         cloud_plan(job, assets)
         inputs = folder / ".runtime/handoff/input"
         inputs.mkdir(parents=True, exist_ok=True)
+        if style := job.get("style"):
+            import shutil
+            folder_loras = inputs.parent / "models/loras"
+            folder_loras.mkdir(parents=True, exist_ok=True)
+            name = style["id"]+".safetensors"
+            shutil.copyfile(assets / name, folder_loras / name)
         for n, ref in enumerate(job["refs"]):
             with Image.open(assets / (ref+".png"), formats=["PNG"]) as im:
                 rgb = im.convert("RGB")

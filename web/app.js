@@ -1,11 +1,14 @@
-import { suiteModels, isSuite, suiteMethod, suiteChoices } from './colab.js';
+import { suiteModels, isSuite, suiteMethod, suiteChoices, colabIssue, weightNotice } from './colab.js';
+import { mirror, pullFromCanvas } from './episode.js';
+import { dramaStudio } from './drama.js';
+import { voiceStrip } from './episode-ui.js';
 import { jobTrash } from './job-trash.js';
 import { generationQueue } from './queue.js';
 import { bindEditor } from './opencut.js';
 import { editHistory } from './edits.js';
 import { openWorkspace, bindProjects } from './projects.js';
 import { shotSelection, shotGroup, duplicateGroup } from './selection.js';
-import { frameLinks } from './frames.js';
+import { frameLinks, frameDependency } from './frames.js';
 import { openGallery } from './gallery.js';
 import { createUpscaleCard, paintUpscaleCard } from './upscale.js';
 import {
@@ -14,6 +17,7 @@ import {
   upgradeBoard,
   makeMaterial,
   jobInput,
+  continuationSettings,
   combinedMedia,
   selectors,
   referencePanel,
@@ -68,6 +72,9 @@ function legacyBoard() {
   }
 }
 document.body.inert = true;
+const launchParams = new URLSearchParams(location.search);
+const startStudio = launchParams.get('studio');
+const startVoice = Number(launchParams.get('voice'))-1;
 let workspace;
 try {
   workspace = await openWorkspace(legacyBoard);
@@ -325,7 +332,8 @@ function connect() {
         <g class="edge" data-shot="${esc(s.id)}"><title>${materialName(m)} → ${shotName(s)} · 点击更换或断开</title>
         <path class="wire" d="${d}" stroke="url(#${id})"/><path class="hit" d="${d}"/></g>`);
     }
-    const upstream = panels.get(s.frameLink?.source)?.result;
+    const source = panels.get(s.frameLink?.source);
+    const upstream = source?.result || source?.gen;
     if (upstream && !isText(s)) {
       const d = curve(portCenter(upstream, true), portCenter(group.gen, false));
       paths.push(`<g class="edge frame-edge" data-shot="${esc(s.id)}"><title>上一幕取帧 → ${shotName(s)} · 点击选帧</title>
@@ -361,7 +369,7 @@ function applySuite(s, tier) {
   const id = (isRef(s) ? 'fastomni-' : 'ltx25-') + tier;
   if (!status.remote?.videoModels?.includes(id)) return;
   s.videoModel = id;
-  s.method = suiteMethod(id);
+  s.method = suiteMethod(id,status.remote);
   if (!s.size || s.size === defaultVideoSize) s.size = tier === 80 ? '1280x720' : '864x480';
 }
 
@@ -391,7 +399,8 @@ function add(source = {}, at = null, focus = true, shared = null) {
     applySuite(s, status.remote?.tier);
   if (isSuite(s) && !s.videoApi) {
     if (!isRef(s) && !s.videoModel.startsWith('ltx25-')) s.videoModel = 'ltx25-' + s.videoModel.split('-')[1];
-    if (!['ltxhd', suiteMethod(s.videoModel)].includes(s.method)) s.method = suiteMethod(s.videoModel);
+    const valid = s.videoModel.startsWith('fastomni-') ? ['omni8'] : ['ltx8','ltxhd'];
+    if (!valid.includes(s.method)) s.method = suiteMethod(s.videoModel,status.remote);
   }
   board.shots.push(s);
   if (shared) refs(m);
@@ -448,14 +457,24 @@ function placeBranch(s, p, at, siblings) {
 
 function connectFrame(source, target) {
   if (busy(target)) return message('正在准备素材，请稍候');
-  if (!frames.bind(source, target)) return;
+  if (!source || active(jobs[target.job]) || sending.has(target.id)) return message('请先确认上镜并等待本镜生成结束');
+  const wasText = isText(target);
+  if (target.studioId && source.studioId && !target.studioTail && studio.previous(target) === source) {
+    if (frames.wouldLoop(source, target)) return message('不能将视频接回自身或上游镜头');
+    if (!studio.join(target, true)) return;
+  } else if (!frames.bind(source, target)) return;
+  if (wasText) {
+    if (isText(target)) setMode(target, 'fl2va');
+    refreshShot(target);
+    connect();
+  }
   const gen = panels.get(target.id).gen;
   select(target, gen);
   const rect = gen.getBoundingClientRect();
   if (rect.top >= bounds().top && rect.top < bounds().bottom && rect.bottom > bounds().bottom - 64)
     fit([source, target]);
   else save();
-  message(shotName(target) + ' 已连接 ' + shotName(source) + '，默认取尾帧');
+  message(shotName(target) + ' 将以 ' + shotName(source) + (target.studioTail ? ' 的剪辑尾帧开场' : ' 的尾帧开场'));
 }
 function nextShot(source, at) {
   if (jobs[source.job]?.state !== 'done') return message('请先完成上一幕的视频生成');
@@ -465,9 +484,18 @@ function nextShot(source, at) {
     : compact()
       ? { x: source.pos.result.x - 18, y: source.pos.result.y + output.offsetHeight + 64 }
       : { x: source.pos.result.x + output.offsetWidth + 110, y: source.pos.result.y };
-  const s = add({ frameOnly: true, mode: 'fl2va', method: 'pika6', videoModel: jobs[source.job].videoModel, size: jobs[source.job].size, videoApi: jobs[source.job].videoApi, duration: jobs[source.job].videoApi ? jobs[source.job].duration : 5 }, null, false);
+  const input = continuationSettings(jobs[source.job],status.remote);
+  const s = add(input, null, false);
   connectFrame(source, s);
-  placeBranch(s, p, at, []);
+  if (input.frameOnly) return placeBranch(s, p, at, []);
+  // Talk and motion control need a fresh audio or video input next to the new shot.
+  const m = materialOf(s);
+  const left = clearPosition(panelOf(m), {...p});
+  m.pos = left;
+  move(panelOf(m), left);
+  const target = compact() ? {x:left.x - 29, y:left.y + panelOf(m).offsetHeight + 58} :
+    {x:left.x + 470, y:left.y};
+  placeBranch(s, target, null, []);
 }
 function outputMenu(source) {
   if (jobs[source.job]?.state !== 'done') return;
@@ -475,7 +503,7 @@ function outputMenu(source) {
     ['Plus', '新建下一幕', () => nextShot(source), '默认取尾帧作为首帧，不会自动生成'],
     ['Upscale', '接超分节点', () => addUpscaler(source), '连接完整原片，手动开始超分'],
     ...board.shots
-      .filter((s) => !isText(s) && !frames.wouldLoop(source, s))
+      .filter((s) => !frames.wouldLoop(source, s))
       .map((s) => [
         'Film',
         (s.frameLink?.source === source.id ? '选帧 · ' : '连接 ') + shotName(s),
@@ -826,6 +854,9 @@ function refs(s) {
           .join('')
       : '<button class="make-picture" data-do="make-picture">' + icon('WandSparkles') + '生成图片</button>') +
     '<div class="spacer"></div>' +
+    (!isRef(s) && use !== 'all' && imgs.length === 2
+      ? '<button data-do="swap-frames" title="对调首帧与尾帧">' + icon('Replace') + '对调首尾</button>'
+      : '') +
     (imgs.length < maxPics
       ? '<button data-do="more">' +
         icon('Plus') +
@@ -845,6 +876,7 @@ function refs(s) {
     '</div>';
 }
 function videoRoute(s) {
+  if (s.videoModel === 'infinitetalk') return 'infinitetalk';
   if (isSuite(s)) return s.videoModel + (s.method === 'ltxhd' ? '-hd' : '');
   const base = isRef(s) ? 'ref2va' : s.method;
   if (!s.videoModel || s.videoModel === 'h3') return base;
@@ -853,7 +885,13 @@ function videoRoute(s) {
 function modelIssue(s) {
   if (s.videoApi) return status.videoCatalog?.api.some((m) => m.id === s.videoApi.id)
     ? '' : '请在「管理」中载入视频 API';
+  const issue = colabIssue(status);
+  if (issue) return issue;
+  if (s.studioPending && !isText(s) && !s.frameLink && materialOf(s)?.studioRefs === JSON.stringify(materialOf(s)?.refs))
+    return '请先在工作台为此镜头生成或指定分镜图';
   if (!s.videoModel || s.videoModel === 'h3') return '';
+  if (s.videoModel === 'infinitetalk') return status.remote?.videoModels?.includes('infinitetalk')
+    ? '' : '请连接支持 InfiniteTalk 的 Colab';
   if (isSuite(s)) {
     if (!status.remote) return '请连接 Colab 或切换模型';
     return suiteChoices(isRef(s), status.remote).includes(s.videoModel) ? '' : '请切换适配当前显存的模型';
@@ -869,7 +907,7 @@ function modelRow(s, gen) {
   row.hidden = false;
   const sulphur = s.videoModel?.startsWith('sulphur3');
   const h3 = !models || (!isRef(s) && s.method === 'turbo8') ? 'h3' : isRef(s) ? 'ref2va' : s.method;
-  const selected = s.videoApi?.id || (isSuite(s) ? s.videoModel : sulphur ? isRef(s) ? 'sulphur3' : s.videoModel : h3);
+  const selected = s.videoApi?.id || (isSuite(s) || s.videoModel === 'infinitetalk' ? s.videoModel : sulphur ? isRef(s) ? 'sulphur3' : s.videoModel : h3);
   const option = (id, name, disabled = false) =>
     `<option value="${esc(id)}" ${id === selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(name)}</option>`;
   const apiModels = (models?.api || []).map((m) => option(m.id, m.model + ' · ' + m.host));
@@ -887,6 +925,8 @@ function modelRow(s, gen) {
   const matching = suiteChoices(isRef(s), status.remote);
   const recommended = (isRef(s) ? 'fastomni-' : 'ltx25-') + status.remote?.tier;
   const cloud = matching.map(id => option(id, suiteModels[id] + (id === recommended ? ' · 推荐' : '')));
+  if (isRef(s) && (status.remote?.videoModels?.includes('infinitetalk') || s.videoModel==='infinitetalk'))
+    cloud.push(option('infinitetalk','InfiniteTalk · 单人对白'));
   if (!s.videoApi && isSuite(s) && !matching.includes(selected))
     cloud.unshift(option(selected, suiteModels[selected] + ' · 当前不可用', true));
   row.innerHTML = `<label>视频模型<select name="videoModel" aria-label="视频模型">
@@ -904,6 +944,7 @@ function switchVideoModel(s, id) {
       s.localDuration = s.duration;
     }
     s.videoApi = apiModel;
+    if (s.frameLink && apiModel.provider === 'videos' && isRef(s)) setMode(s, 'fl2va');
     const orientation = (size) => {
       const [w, h] = size.split('x').map(Number);
       return Math.sign(w - h);
@@ -916,7 +957,8 @@ function switchVideoModel(s, id) {
     message(apiModel.model + ' · ' + resolution(null, s.size) + ' · ' + s.duration + ' 秒');
   } else {
     const cloud = suiteChoices(isRef(s), status.remote).includes(id);
-    if (!cloud && !['h3', 'sulphur3', 'sulphur3-bf16', 'pika6', 'turbo4', 'ref2va'].includes(id)) return;
+    const talk = isRef(s) && id === 'infinitetalk' && status.remote?.videoModels?.includes(id);
+    if (!cloud && !talk && !['h3', 'sulphur3', 'sulphur3-bf16', 'pika6', 'turbo4', 'ref2va'].includes(id)) return;
     if (s.videoApi) {
       s.size = s.localSize || defaultVideoSize;
       s.duration = s.localDuration || 5;
@@ -924,16 +966,20 @@ function switchVideoModel(s, id) {
       delete s.localSize;
       delete s.localDuration;
     }
-    if (cloud) {
-      s.method = suiteMethod(id);
+    if (cloud || talk) {
+      if (talk) {
+        const [w,h] = (s.size || defaultVideoSize).split('x').map(Number);
+        s.size = w < h ? '480x864' : '864x480';
+      }
+      s.method = talk ? 'talk6' : suiteMethod(id,status.remote);
       s.effects = [];
       s.upscale = 'off';
       delete s.guideMethod;
-    } else if (isSuite(s)) {
+    } else if (isSuite(s) || s.videoModel === 'infinitetalk') {
       s.method = isRef(s) ? 'pika6' : 'turbo8';
       delete s.guideMethod;
     }
-    s.videoModel = cloud || id.startsWith('sulphur3') ? id : 'h3';
+    s.videoModel = cloud || talk || id.startsWith('sulphur3') ? id : 'h3';
     if (s.videoModel === 'h3' && status.videoCatalog) {
       if (id === 'ref2va') setMode(s, 'ref2va');
       else {
@@ -967,12 +1013,13 @@ async function manageVideoModels(s) {
 
 function videoApiIssue(s) {
   if (!s.videoApi || isText(s)) return '';
-  const m = combinedMedia(s, materialOf(s));
-  if (s.videoApi.provider === 'videos' && (isRef(s) || m?.refs.length > 1))
+  const m = materialOf(s);
+  const count = (m?.refs.length || 0) + Number(!!s.frameLink);
+  if (s.videoApi.provider === 'videos' && (isRef(s) || count > 1))
     return '此接口支持文生视频或单张首帧，请切换生成模式或减少参考图';
   if (isRef(s) && s.videoApi.provider === 'ark' && m?.clip)
     return '暂不向方舟发送本地视频，请移除视频参考或更换模型';
-  if (!isRef(s) && m?.refs.length > 2) return '首尾帧模式最多两张图片，多图参考请切换全能参考';
+  if (!isRef(s) && count > 2) return '首尾帧模式最多两张图片，多图参考请切换全能参考';
   return '';
 }
 
@@ -985,13 +1032,19 @@ function uploadNotice(shots) {
 function settingsRow(s) {
   const gen = panels.get(s.id).gen;
   modelRow(s, gen);
-  const durations = s.videoApi?.durations || Array.from({ length: 11 }, (_, i) => i + 5);
+  const minSeconds = s.videoModel?.startsWith('ltx25-') ? 2 : 5;
+  if (!s.videoApi && s.duration < minSeconds) s.duration = minSeconds;
+  const durations = s.videoApi?.durations || Array.from({length: 16 - minSeconds}, (_, i) => i + minSeconds);
   const sulphur = !s.videoApi && s.videoModel?.startsWith('sulphur3');
   const note = gen.querySelector('.model-note');
   note.hidden = !sulphur;
   note.textContent = isRef(s) ? 'Ref2VA 试验版 · 未经专项训练，将使用独立的 BF16 权重。'
     : s.videoModel === 'sulphur3-bf16' ? 'BF16 原版 · 主模型 37.46 GiB，L4 建议选 W4A8。'
     : 'W4A8 量化版 · 主模型 10.65 GiB，适合低显存环境。';
+  if (!s.videoApi && s.videoModel === 'infinitetalk') {
+    note.hidden = false;
+    note.textContent = '口型驱动 · 请连接单人画面或上镜尾帧，并添加本镜对白录音。';
+  }
   if (!s.videoApi && isSuite(s)) {
     note.hidden = false;
     note.textContent = s.videoModel.startsWith('fastomni-') ? '全能参考 · 8 步，至少添加一张图片或一段视频。'
@@ -1008,7 +1061,7 @@ function settingsRow(s) {
     '<select aria-label="视频时长">' +
     durations.map((n) => `<option value="${esc(n)}" ${s.duration === n ? 'selected' : ''}>${esc(n)} 秒</option>`).join('') +
     '</select></label>' +
-    videoSizeField(s, s.videoApi?.sizes || status.videoSizes) +
+    videoSizeField(s, s.videoApi?.sizes || (s.videoModel === 'infinitetalk' ? ['864x480','480x864'] : status.videoSizes)) +
     '<div class="spacer"></div>' +
     '<button data-do="settings" class="settings ' +
     ((s.upscale && s.upscale !== 'off') || (!s.videoApi && (s.effects.length || s.method !== 'turbo8' || s.seed != null))
@@ -1020,7 +1073,12 @@ function settingsRow(s) {
     icon('SlidersHorizontal') +
     '参数</button>';
 }
+function paintVoice(s) {
+  const button=panels.get(s.id)?.gen?.querySelector('[data-do=voice-panel]');
+  if(button)button.innerHTML=voiceStrip(board,s);
+}
 function updateShot(s) {
+  paintVoice(s);
   const g = panels.get(s.id).gen;
   const m = materialOf(s);
   const chip = g.querySelector('.source-chip');
@@ -1034,6 +1092,9 @@ function updateShot(s) {
   chip.title = m ? '更换或断开素材连接' : '选择已有素材或新建素材';
   g.classList.toggle('detached', !m);
   g.querySelector('[data-do=shot-gallery]').hidden = !!m || isText(s);
+  const previous = g.querySelector('[data-do=previous-frame]');
+  previous.hidden = !!(s.frameLink && !isText(s)) || board.shots.indexOf(s) < 1;
+  previous.title = isText(s) ? '切换至图生视频，用上一镜尾帧开场' : '也可以在上一镜生成前连线，一起排队';
   frames.paint(s, g.querySelector('.frame-strip'));
   updateGenerator(s, g, combinedMedia(s, m));
   checkBindings(s);
@@ -1043,6 +1104,7 @@ function checkBindings(s) {
   const g = panels.get(s.id).gen;
   const warning = g.querySelector('.binding-warning');
   const tags = new Set(Array.from(g.querySelectorAll('[data-insert]'), (el) => el.dataset.insert));
+  if (s.frameLink && isRef(s)) tags.add('<Picture ' + ((materialOf(s)?.refs.length || 0) + 1) + '>');
   const missing =
     isRef(s) &&
     (s.materialId || s.frameLink) &&
@@ -1064,6 +1126,7 @@ function mount(s, redraw = true) {
         '<span class="tag"></span>' + btn('menu', 'Ellipsis', '镜头操作'),
       ) +
       '<div class="model-note" hidden></div>' +
+      '<button data-do="previous-frame" class="previous-frame" hidden>' + icon('Film') + '接上镜尾帧</button>' +
       '<div class="frame-strip" hidden></div><div class="prompt"><div class="field-caption"><span class="shot-no">' +
       shotName(s) +
       '</span><button class="source-chip" data-do="link"></button>' +
@@ -1072,8 +1135,16 @@ function mount(s, redraw = true) {
       icon('WandSparkles') +
       '示例提示词</button></div>' +
       '<textarea aria-label="提示词" rows="4" maxlength="6000" placeholder="描述你想要的画面、动作和镜头运动…"></textarea><div class="chars"></div></div>' +
-      '<div class="bindings" hidden></div><div class="binding-warning" hidden></div><div class="video-model" hidden></div><div class="gen-foot"></div><button class="primary" data-do="generate"></button>',
+      '<div class="bindings" hidden></div><div class="binding-warning" hidden></div><div class="video-model" hidden></div><button data-do="voice-panel" class="canvas-voice" title="角色台词、试听与配音合成"></button><div class="gen-foot"></div><button class="primary" data-do="generate"></button>',
   );
+  if(s.studioId) {
+    const link=document.createElement('button');
+    link.className='studio-jump';
+    link.textContent=s.studioLabel;
+    link.title='查看此镜的参考素材、逐秒动作与对白';
+    link.onclick=e=>{e.stopPropagation();studio.open(s.studioId);};
+    g.querySelector('.prompt').before(link);
+  }
   const field = g.querySelector('textarea');
   field.value = s.prompt;
   field.oninput = () => {
@@ -1097,7 +1168,8 @@ function generationButton(s) {
   const processing = active(j) || sending.has(s.id);
   const issue = modelIssue(s);
   const waiting = !s.videoApi && videoRoute(s) === 'ref2va' && status.refReady === false;
-  const extra = !s.videoApi && status.remote?.lazy && status.remote.extra?.[videoRoute(s)];
+  const notice = !s.videoApi && !processing && !issue && weightNotice(status, videoRoute(s));
+  button.title = notice?.detail || issue || '';
   group.gen.querySelector('[name=videoModel]').disabled = processing;
   const hint =
     status.refProgress == null
@@ -1118,7 +1190,7 @@ function generationButton(s) {
           ? '正在准备素材…'
           : waiting
             ? icon('Download') + hint
-            : icon('Sparkles') + (extra ? '补齐 ' + (extra / 2**30).toFixed(2) + ' GiB 并生成' : '生成视频') +
+            : icon('Sparkles') + (notice?.label || '生成视频') +
               '<span class="key">⌘ ↵</span>';
   if (button.dataset.render !== html) {
     button.innerHTML = html;
@@ -1312,11 +1384,19 @@ function removeGroup(group, removeUpscalers = false) {
   fit();
 }
 
-function batchInput(s) {
+function shotTail(s, shots) {
+  const tail = frameDependency(s, board, shots, jobs);
+  if (tail && s.studioTail && (isRef(s) ? materialOf(s)?.refs.length : (materialOf(s)?.refs.length || 0) > 1))
+    throw Error(isRef(s) ? '全能参考续拍请先移除多余静态图' : '短剧续拍使用上镜剪辑尾帧作首帧，最多额外指定 1 张目标尾帧');
+  return tail;
+}
+
+function batchInput(s, shots) {
   if (modelIssue(s)) throw Error(modelIssue(s));
   if (!board.shots.includes(s) || active(jobs[s.job]) || sending.has(s.id)) throw Error('镜头已移除或正在生成');
   if (busy(s)) throw Error('素材正在上传，请稍候');
-  const issue = frames.blocked(s);
+  const tail = shotTail(s, shots);
+  const issue = !tail && frames.blocked(s);
   if (issue) throw Error(issue);
   if (!s.prompt.trim()) throw Error('请先填写提示词');
   const material = materialOf(s);
@@ -1325,13 +1405,13 @@ function batchInput(s) {
   if (checkBindings(s)) throw Error('请补齐提示词引用的素材');
   const issueApi = videoApiIssue(s);
   if (issueApi) throw Error(issueApi);
-  return jobInput(s, material);
+  return jobInput(s, material, tail);
 }
 
 function enqueueSelection(shots) {
   const prepare = () => shots.map((s) => {
     try {
-      return batchInput(s);
+      return batchInput(s, shots);
     } catch (err) {
       throw Error(shotName(s) + ' · ' + err.message);
     }
@@ -1342,7 +1422,7 @@ function enqueueSelection(shots) {
     return message(err.message);
   }
   const info = uploadNotice(shots) + '将按画布顺序逐个生成，使用提交时的素材和参数。' +
-    (shots.some((s) => !isText(s) && s.frameLink) ? '取帧镜头使用当前选帧，不等待前一幕重新生成。' : '') +
+    (shots.some(s => !isText(s) && s.frameLink) ? '连续镜头会等待本次上镜出片，按尾帧或选定帧对齐下一镜首帧。' : '') +
     (status.queue?.paused ? '队列已暂停，需点击「继续队列」才会开始。' : '已有生成记录会保留。');
   ask('将 ' + shots.length + ' 个镜头加入队列？', info, '确认加入', async () => {
     const items = prepare();
@@ -1402,7 +1482,7 @@ async function generate(s) {
   renderJob(s);
   repaintUpscalers();
   try {
-    const job = await api('/api/jobs', jobInput(s, m));
+    const job = await api('/api/jobs', jobInput(s, m, shotTail(s, [])));
     jobs[job.id] = job;
     s.job = job.id;
     renderJob(s);
@@ -1450,7 +1530,9 @@ function refreshMedia(m) {
   connect();
 }
 function syncMedia(m) {
+  const pulled = pullFromCanvas(board, m);
   refreshMedia(m);
+  if (pulled) studio.reflect();
   repaintUpscalers();
   save();
   const n = linked(m).length;
@@ -1615,7 +1697,7 @@ function sourceMenu(s) {
     choices.push(['X', '断开连接', () => rewire(s, null), '保留镜头参数和原素材']);
   }
   choices.push(['Plus', '连接新素材', () => newMaterial(s)]);
-  if (s.frameLink) choices.push(['X', '断开上一幕取帧', () => frames.disconnect(s)]);
+  if (s.frameLink) choices.push(['X', '断开上一幕取帧', () => s.studioTail ? studio.join(s, false) : frames.disconnect(s)]);
   choose(shotName(s) + (m ? ' · ' + materialName(m) : ' · 连接素材'), choices);
 }
 function materialMenu(m) {
@@ -1749,6 +1831,12 @@ function mediaAction(m, button) {
     case 'audio':
     case 'replace':
       return pick(m, button.dataset.do);
+    case 'swap-frames':
+      if (!isRef(m) && m.refs.length === 2) {
+        m.refs.reverse();
+        syncMedia(m);
+      }
+      break;
     case 'pick':
     case 'more':
       return pick(m);
@@ -1787,6 +1875,7 @@ nodes.addEventListener('click', (e) => {
   if (u) return upscaleAction(u, button.dataset.do);
   if (m) return mediaAction(m, button);
   if (!s) return;
+  if (button.dataset.do==='voice-panel') return studio.openVoice(s);
   if (busy(s)) return message('请稍候，正在准备素材');
   if (button.dataset.insert) {
     const field = panels.get(s.id).gen.querySelector('textarea');
@@ -1800,10 +1889,12 @@ nodes.addEventListener('click', (e) => {
       return addUpscaler(s);
     case 'next-shot':
       return nextShot(s);
+    case 'previous-frame':
+      return connectFrame(s.studioId ? studio.previous(s) : board.shots[board.shots.indexOf(s)-1], s);
     case 'pick-frame':
       return frames.edit(s);
     case 'unlink-frame':
-      return frames.disconnect(s);
+      return s.studioTail ? studio.join(s, false) : frames.disconnect(s);
     case 'link':
       return sourceMenu(s);
     case 'shot-gallery':
@@ -1813,8 +1904,9 @@ nodes.addEventListener('click', (e) => {
     case 'fl2va':
     case 'ref2va': {
       if ((s.mode || 'fl2va') === button.dataset.do) break;
+      if (s.studioTail && button.dataset.do === 't2va') return message('先断开上镜尾帧，再切换文生视频');
       const changedText = isText(s) || button.dataset.do === 't2va';
-      setMode(s, button.dataset.do);
+      setMode(s, button.dataset.do, status.remote);
       if (s.frameLink) frames.watch(s);
       if (materialOf(s)) refreshMedia(materialOf(s));
       else {
@@ -2100,7 +2192,7 @@ async function poll() {
       JSON.stringify(status.videoCatalog) !== JSON.stringify(next.videoCatalog) ||
       JSON.stringify(status.remote?.videoModels) !== JSON.stringify(next.remote?.videoModels) ||
       status.remote?.tier !== next.remote?.tier || !!status.remote !== !!next.remote;
-    const firstNewBoard = !status.app && !cached?.shots?.length;
+    const firstNewBoard = !status.app;
     const justConnected = status.app && !status.remote && next.remote;
     status = next;
     if ((firstNewBoard || justConnected) && status.remote?.tier && board.shots.length === 1) {
@@ -2135,6 +2227,24 @@ async function poll() {
       }
     }
     jobs = updated;
+    if (sizesChanged && status.remote && board.drama?.shots?.length &&
+        (!board.drama.video || board.drama.video==='auto' || board.drama.shots.some(r=>r.motionModel==='auto'))) {
+      studio.syncModels();
+    }
+    studio.sync();
+    if (workspace && board.shots.some(s=>s.productionKey || s.studioId)) {
+      const idle = () => !drag && !pendingImages.size && !sending.size && !submittingUpscale.size &&
+        !studio.busy() && !$('#modal').open && !document.querySelector(':is(input,textarea,select,[contenteditable=true]):focus') &&
+        ![...document.querySelectorAll('audio,video')].some(el=>!el.paused);
+      const latest = await workspace.followStudio(idle);
+      if (latest) {
+        const camera = board.camera;
+        Object.assign(board, upgradeBoard(latest), {camera});
+        renderEdit(true);
+        studio.refresh();
+        edits.capture('sync');
+      }
+    }
     repaintUpscalers();
     board.shots.forEach(frames.watch);
     if (!drawer.hidden) showRecords();
@@ -2257,7 +2367,7 @@ function wireTarget(e) {
   if (drag.out && card.matches('.upscale')) return { card };
   if (drag.socket === 'up-in') return card.matches('.ref') || card.querySelector('.upscale-out') ? { card } : {};
   if (drag.socket === 'up-out') return {};
-  if (drag.out ? card.matches('.gen:not(.text-only)') : card.matches('.ref') || card.querySelector('.output-port'))
+  if (drag.out ? card.matches(drag.output ? '.gen' : '.gen:not(.text-only)') : card.matches('.ref') || card.querySelector('.output-port'))
     return { card };
   return {};
 }
@@ -2424,7 +2534,7 @@ window.addEventListener('blur', () => {
   endDrag();
 });
 window.addEventListener('keydown', (e) => {
-  if ($('#modal').open || e.isComposing) return;
+  if ($('#modal').open || $('#drama').open || e.isComposing) return;
   if (drag) {
     if (e.key === 'Escape') endDrag();
     return;
@@ -2533,7 +2643,7 @@ function mountGraph() {
   connect();
 }
 
-function renderEdit() {
+function renderEdit(external = false) {
   const selectedId = selected?.id;
   const group = board.shots.filter((s) => selection?.has(s.id));
   const keepBox = boxing && group.length;
@@ -2551,7 +2661,7 @@ function renderEdit() {
   if (c && c.width === view.clientWidth && c.height === view.clientHeight) {
     ({ tx, ty, zoom } = c);
     transform();
-    save();
+    if (external !== true) save();
   } else fit();
   board.shots.forEach(frames.watch);
 }
@@ -2596,7 +2706,8 @@ if (board.shots.length) {
     ({ tx, ty, zoom } = c);
     transform();
     save();
-  } else if (c && c.width < 690 !== compact()) arrange();
+  } else if (board.shots[0].productionKey || board.shots[0].studioId) fit([board.shots[0]]);
+  else if (c && c.width < 690 !== compact()) arrange();
   else fit();
 } else {
   add({}, null, false);
@@ -2606,7 +2717,55 @@ initializing = false;
 edits = editHistory(board, workspace?.project, { render: renderEdit, buttons: historyButtons, allowed: canRestore });
 $('#undo').onclick = () => edits.travel(false);
 $('#redo').onclick = () => edits.travel(true);
+const studio = dramaStudio({
+  board, status: () => status, jobs: () => jobs, save: () => save('sync'),
+  repaintVoices(){ board.shots.forEach(paintVoice); },
+  reflect() {
+    this.repaintVoices();
+    for (const s of mirror(board,jobs,status.remote)) {
+      const card=panels.get(s.id)?.gen;
+      if(!card)continue;
+      const m=materialOf(s);
+      if(m&&panelOf(m))refs(m);
+      const label=card.querySelector('.studio-jump');
+      if(label)label.textContent=s.studioLabel;
+      card.querySelector('textarea').value=s.prompt;
+      card.querySelector('.chars').textContent=s.prompt.length+' / 6000';
+      settingsRow(s);
+      updateShot(s);
+      if(s.frameLink)frames.watch(s);
+      renderJob(s,false);
+    }
+    connect();
+  },
+  link() {
+    let first;
+    for(const r of board.drama.shots) {
+      let s=board.shots.find(s=>s.studioId===r.id);
+      if(!s){
+        s=add({mode:'ref2va',method:'omni8',videoModel:'fastomni-40'},null,false);
+        s.studioId=r.id;
+        materialOf(s).studioRow=r.id;
+      }
+      first??=s;
+    }
+    this.reflect();
+    if(first)fit([first]);
+  },
+  flush: () => workspace?.flush(), submitted(items) {
+    for (const job of items) jobs[job.id] = job;
+    poll();
+  },
+  insert(plans) {
+    const created = plans.map(p => add(p, null, false));
+    fit(created);
+    save();
+  },
+});
 poll().then(() => {
+  const voiceShot=board.shots.find(s=>s.studioId && s.studioId===board.drama?.shots?.[startVoice]?.id)||board.shots[startVoice];
+  if(voiceShot)studio.openVoice(voiceShot);
+  else if(startStudio==='1'||startStudio==='track')studio.open(undefined,startStudio);
   const start = board.shots.findIndex((s) => s.id === workspace?.focus);
   if (start < 0) return;
   const group = board.shots.slice(start, start + workspace.focusCount);

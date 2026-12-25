@@ -1460,6 +1460,25 @@ dialog p + p {
 #live-wire.frame-preview {
   stroke: var(--amber);
 }
+.previous-frame {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--amber);
+  padding: 5px 9px;
+  margin: 0 0 9px;
+  background: #ffaf640c;
+  border: 1px dashed #ffa95b55;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.previous-frame:hover {
+  background: #ffbe8621;
+}
+.previous-frame .icon {
+  width: 14px;
+  height: 14px;
+}
 .frame-strip,
 .continue-shot {
   color: var(--amber);

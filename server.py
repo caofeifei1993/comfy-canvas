@@ -18,6 +18,11 @@ from urllib.parse import urlsplit
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
+import tempfile
+from pathlib import Path
+
+import drama_export
+import drama_tools
 import media
 import colab_control
 import gallery
@@ -25,7 +30,7 @@ import image_generation
 import video_models
 import oc_storage
 from background import LaunchAgent
-from h3 import diagnostics
+from h3 import diagnostics, style_lora
 from engine import ROOT, ASSET_PATTERN, JOB_PATTERN, normalize_image, require, ACTIVE
 from projects import Projects, Conflict, ID, MAX_BOARD, ORIGINAL
 
@@ -61,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
                              "base-uri 'none'; object-src 'none'; form-action 'none'")
             return super().end_headers()
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
+                         "default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
                          "base-uri 'none'; object-src 'none'; form-action 'none'")
         super().end_headers()
 
@@ -176,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def project_request(self, path, engine):
         if self.command in ("GET", "HEAD"):
+            if path == "/api/drama/voices":
+                return self.reply(list(drama_tools.mac_voices()))
             if path == "/api/video-models":
                 return self.reply(dict(video_models.inventory(), **engine.scheduler.video_profiles.settings()))
             if path == "/api/images/settings":
@@ -233,6 +240,32 @@ class Handler(BaseHTTPRequestHandler):
                     return self.file(engine.jobs / match[1] / "video.mp4")
         else:
             n = int(self.headers.get("Content-Length", "0"))
+            if path == "/api/drama/voice":
+                require(0 < n < 8192, "配音请求过大")
+                data = json.loads(self.rfile.read(n))
+                require(isinstance(data, dict), "配音参数无效")
+                if data.get("engine") in ("indextts2", "qwen3tts"):
+                    import colab_voice
+                    return self.reply(colab_voice.record(engine, data))
+                require(data.get("engine", "mac") == "mac", "未知配音引擎")
+                return self.reply(drama_tools.record(engine.assets, data))
+            if path == "/api/drama/dub-shot":
+                require(0 < n <= 32768, "镜头配音数据过大")
+                with tempfile.TemporaryDirectory() as folder:
+                    return self.file(drama_export.dub_shot(engine, json.loads(self.rfile.read(n)), Path(folder)))
+            if path == "/api/drama/export":
+                require(0 < n <= MAX_BOARD, "导出清单过大")
+                with tempfile.TemporaryDirectory() as folder:
+                    result = drama_export.export(engine, json.loads(self.rfile.read(n)), Path(folder))
+                    return self.file(result)
+            if path == "/api/drama/lora":
+                return self.reply(style_lora.upload(engine.assets, self.rfile, n))
+            if path == "/api/drama/images":
+                require(0 < n <= MAX_BOARD, "请分批提交分镜图")
+                plans = json.loads(self.rfile.read(n))
+                require(isinstance(plans, list) and 0 < len(plans) <= 300, "请分批提交分镜图")
+                return self.reply(engine.add_boards([drama_tools.pack_references(engine.assets, plan)
+                                                     for plan in plans]), 202)
             if path == "/api/jobs/batch":
                 require(0 < n <= MAX_BOARD, "请分批提交镜头")
                 return self.reply(engine.add_many(json.loads(self.rfile.read(n))), 202)

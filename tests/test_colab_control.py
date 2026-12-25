@@ -40,6 +40,16 @@ class TestColabControl(unittest.TestCase):
             time.sleep(0.01)
         self.fail("Operation did not finish")
 
+    def test_live_refreshes_canvas_model_inventory(self):
+        remote = dict(self.info, lazy=True, groups=[], extra={"turbo8": 456})
+        self.scheduler.remote = remote
+        self.info.update(lazy=True, groups=["turbo8"], extra={"turbo8": 0}, cache={"hits": 3})
+        self.assertEqual(control.live(self.scheduler)["groups"], ["turbo8"])
+        active = self.engine.snapshot()["remote"]
+        self.assertIs(active, remote)
+        self.assertEqual(active["extra"]["turbo8"], 0)
+        self.assertEqual(active["cache"]["hits"], 3)
+
     def test_reject_requests(self):
         for changes in (dict(gpu="GPU"), dict(units=True), dict(units=-1), dict(units=float("nan")),
                         dict(confirm=False), dict(endpoint="vm"), dict(action="stop"), dict(address=self.address)):

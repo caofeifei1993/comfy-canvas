@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/gallery.css" />
     <link rel="stylesheet" href="/opencut.css" />
+    <link rel="stylesheet" href="/drama.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -26,6 +27,7 @@
       </div>
       <button id="saved"><i data-icon="CloudCheck"></i>已保存至本地</button>
       <div class="spacer"></div>
+      <button id="drama-open" title="AI 短剧工作台" aria-label="AI 短剧工作台"><i data-icon="Clapperboard"></i><span>AI 短剧</span></button>
       <button id="status" title="环境检测与模型下载"><b class="led"></b><span>正在连接</span><i class="setup-label">环境与模型</i></button>
       <i class="bar"></i>
       <button id="queue" title="生成队列" aria-label="生成队列" aria-expanded="false" aria-controls="queue-drawer">
@@ -125,6 +127,7 @@
       <div id="records"></div>
       <div id="trash-list" hidden></div>
     </aside>
+    <dialog id="drama" aria-label="AI 短剧工作台"></dialog>
     <dialog id="modal">
       <div class="row">
         <h2></h2>

@@ -1,9 +1,34 @@
 import { projectUrl, $, api, dialog, esc, icon, message } from './ui.js';
-import { isRef, isText } from './ref.js';
+import { isRef, isText, setMode } from './ref.js';
 
 const imageUrl = (key) => projectUrl('/assets/') + key + '.png';
 const endpoint = (job) => '/api/frames/' + job;
 const labelFor = (link) => (link.pick == null ? '自动尾帧' : '固定第 ' + (link.pick + 1) + ' 帧');
+
+// Manual links normally use the already-previewed still. For a reshoot in the
+// same batch, or a running parent, wait for that new take instead.
+export function frameDependency(s, board, selected, jobs) {
+  const link = s.frameLink;
+  if (!link || isText(s)) {
+    if (s.studioTail) throw Error('请在短剧工作台重新同步续拍镜头，或切回图生视频');
+    return null;
+  }
+  const parent = board.shots.find(p => p.id === link.source);
+  if (!parent) throw Error('找不到上一幕，请重新连接');
+  const included = selected.includes(parent);
+  const state = jobs[parent.job]?.state;
+  if (!s.studioTail && !included && !['queued', 'running'].includes(state)) return null;
+  if (included && selected.indexOf(parent) >= selected.indexOf(s)) throw Error('请将上镜排在续拍镜头之前');
+  if (!included && !['queued', 'running', 'done'].includes(state)) throw Error('请一并选中来源镜头，或先生成上镜');
+  const tail = {source: parent.id, job: included ? null : parent.job, pick: link.pick ?? null};
+  if (!s.studioTail) tail.canvas = true;
+  else {
+    if (!Number.isInteger(link.pick)) throw Error('请在短剧工作台重新同步上镜');
+    const row = board.drama?.shots.find(r => r.id === s.studioId);
+    if (row?.trim) tail.entry = Math.round(row.trim * 24);
+  }
+  return tail;
+}
 
 // Edges point at a shot ID. Only the last successfully extracted frame points at a job ID.
 // A frame selection belongs to one destination even when other shots share the same source.
@@ -30,13 +55,16 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     const source = sourceOf(link);
     if (!source) return '找不到上一幕，请重新连接';
     const job = jobOf(source);
-    if (!source.job) return link.asset ? '' : '等待上一幕重新生成';
+    if (!source.job) return !s.studioTail && link.asset ? '' : '等待上一幕生成，可一起排队';
     if (!job) return '正在核对上一幕';
     if (job.state === 'done') {
-      if (link.asset && link.job === job.id) return '';
+      if (link.asset && link.job === job.id) {
+        if (s.studioTail && link.index !== link.pick) return '上镜短于剪辑点，请检查保留时长';
+        return '';
+      }
       return attempts.get(link)?.error ? '取帧失败，请重试' : '正在提取画面…';
     }
-    if (['failed', 'cancelled'].includes(job.state)) return link.asset ? '' : '上一幕没有可用成片';
+    if (['failed', 'cancelled'].includes(job.state)) return !s.studioTail && link.asset ? '' : '上一幕没有可用成片';
     return '等待上一幕完成';
   }
   function paint(s, el) {
@@ -52,7 +80,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
       error = attempts.get(link)?.error;
     const clamped = link.pick != null && link.index < link.pick;
     const previous = !source?.job || (job && ['failed', 'cancelled'].includes(job.state));
-    const role = isRef(s) ? '参考图 ' + ((materialOf(s)?.refs.length || 0) + 1) : '首帧';
+    const role = isRef(s) ? '首帧 · 图 ' + ((materialOf(s)?.refs.length || 0) + 1) : '首帧';
     const desc =
       problem ||
       (previous
@@ -68,7 +96,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
       '<div class="frame-info"><b>' +
       esc(source ? name(source) : '上一幕') +
       ' · ' +
-      labelFor(link) +
+      (s.studioTail ? '剪辑尾帧 → 首帧' : labelFor(link) + ' → 首帧') +
       '</b><span>' +
       esc(desc) +
       '</span></div>' +
@@ -121,16 +149,17 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
     );
   }
   function bind(source, s) {
-    if (isText(s)) return message('请先切换到图生视频或全能参考');
-    if (jobOf(source)?.state !== 'done') return message('请先完成上一幕的视频生成');
+    if (s.studioTail) return message('请在短剧工作台切换为独立取景再连线');
     if (wouldLoop(source, s)) return message('不能将视频接回自身或上游镜头');
     if (materialOf(s)?.refs.length >= 3) return message('取帧占用一张图，请先留出一个参考图位置');
-    if (s.frameLink?.source === source.id) return edit(s);
+    if (isText(s)) setMode(s, 'fl2va');
+    else if (s.frameLink?.source === source.id) return edit(s);
     s.frameLink = { source: source.id, pick: null };
     watch(s);
     return true;
   }
   function disconnect(s) {
+    if (s.studioTail) return message('请在短剧工作台将镜头接法改为独立取景');
     delete s.frameLink;
     refresh(s, true);
   }
@@ -145,6 +174,7 @@ export function frameLinks({ shots, jobOf, materialOf, refresh, name }) {
       return;
     }
     if (link.job !== source.job || !link.asset) return message('正在提取画面，请稍候');
+    if (s.studioTail) return message('剪辑尾帧由上镜的保留时长决定，请在短剧工作台调整');
     picker(link, name(source) + ' → ' + name(s), (pick) => {
       if (s.frameLink !== link || source.job !== link.job) return message('上一幕已更新，请重新选帧');
       if (link.pick === pick) return;
